@@ -12,6 +12,7 @@
   "requiredName": "Daħħal ismek.",
   "requiredOrderNumber": "Daħħal in-numru tal-ordni.",
   "connectionIssue": "Problema fil-konnessjoni. Erġa’ pprova.",
+  "withdrawalUnavailable": "Ma ntbagħtet l-ebda talba. Biex tirtira, uża l-għażla l-oħra tal-ħanut jew ikkuntattja lin-negozjant direttament permezz tad-dettalji fil-konferma tal-ordni.",
   "withdrawalNotice": "It-talbiet għall-irtirar normalment għandhom jintbagħtu fi żmien {days} jum minn meta tirċievi l-ordni.",
   "fallbackTerms": "Ara s-sit elettroniku tal-bejjiegħ għat-termini u l-kundizzjonijiet kollha.",
   "terms": "Termini",

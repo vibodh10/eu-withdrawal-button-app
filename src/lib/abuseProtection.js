@@ -1,3 +1,4 @@
+import { diagnosticCode, log } from "./diagnostics.js";
 import crypto from "node:crypto";
 
 import { assertEmailDeliveryEnabled, EmailDeliveryDisabledError } from "./emailDeliveryGuard.js";
@@ -110,9 +111,7 @@ export class AbuseProtection {
             try {
                 await this.store.releaseLease(leaseId);
             } catch (releaseError) {
-                console.error("Submission lease release failed:", {
-                    message: releaseError?.message,
-                });
+                log.submissionReleaseFailed(releaseError);
             }
             throw error;
         }
@@ -169,9 +168,7 @@ export class AbuseProtection {
             try {
                 await this.store.releaseLease(leaseId);
             } catch (releaseError) {
-                console.error("Email lease release failed:", {
-                    message: releaseError?.message,
-                });
+                log.emailReleaseFailed(releaseError);
             }
             throw error;
         }
@@ -183,14 +180,14 @@ export class AbuseProtection {
         return this.store.releaseLease(leaseId);
     }
 
-    recordEmailDecision(decision) {
+    recordEmailDecision({ recipient, ...decision }) {
         return this.store.recordEmailDecision({
             ...decision,
             shopDomain: decision.shopDomain
                 ? normalizeShopDomain(decision.shopDomain)
                 : null,
-            recipientHash: decision.recipient
-                ? hashRecipient(decision.recipient)
+            recipientHash: recipient
+                ? hashRecipient(recipient)
                 : null,
         });
     }
@@ -202,10 +199,7 @@ async function safelyRecord(protection, decision) {
     try {
         await protection.recordEmailDecision(decision);
     } catch (error) {
-        console.error("Email delivery decision recording failed:", {
-            status: decision.status,
-            message: error?.message,
-        });
+        log.emailRecordFailed(error);
     }
 }
 
@@ -215,9 +209,7 @@ async function safelyRelease(protection, leaseId) {
     } catch (error) {
         // Leases expire automatically. Never turn a successful provider call
         // into an apparent failure that a queue may retry and duplicate.
-        console.error("Email concurrency lease release failed:", {
-            message: error?.message,
-        });
+        log.emailReleaseFailed(error);
     }
 }
 
@@ -242,7 +234,7 @@ export async function executeProtectedEmail({
         await safelyRecord(protection, {
             ...decisionBase,
             status: "DEFERRED",
-            reason: error.code,
+            reason: diagnosticCode(error) || "EMAIL_DELIVERY_DISABLED",
         });
         throw error;
     }
@@ -262,7 +254,7 @@ export async function executeProtectedEmail({
         await safelyRecord(protection, {
             ...decisionBase,
             status,
-            reason: error.code || "ABUSE_PROTECTION_FAILURE",
+            reason: diagnosticCode(error) || "ABUSE_PROTECTION_FAILURE",
         });
         throw error;
     }
@@ -279,7 +271,7 @@ export async function executeProtectedEmail({
         await safelyRecord(protection, {
             ...decisionBase,
             status: "BLOCKED",
-            reason: error.code || "DELIVERY_CLAIM_FAILED",
+            reason: diagnosticCode(error) || "DELIVERY_CLAIM_FAILED",
         });
         await safelyRelease(protection, leaseId);
         throw error;
@@ -305,7 +297,7 @@ export async function executeProtectedEmail({
                 ? "DEFERRED"
                 : "FAILED",
             completesAttempt: true,
-            reason: error.code || error.name || "DELIVERY_FAILED",
+            reason: diagnosticCode(error) || "DELIVERY_FAILED",
         });
         throw error;
     } finally {

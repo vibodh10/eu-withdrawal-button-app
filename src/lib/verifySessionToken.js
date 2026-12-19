@@ -2,24 +2,19 @@ import { jwtVerify } from "jose";
 import { normalizeShopDomain } from "./blockedShops.js";
 
 export function getShopDomainFromSessionPayload(payload) {
-    let issuer;
-    let destination;
-
-    try {
-        issuer = new URL(payload?.iss);
-        destination = new URL(payload?.dest);
-    } catch {
-        throw new Error("Invalid Shopify session token destination");
-    }
-
-    const shopDomain = normalizeShopDomain(destination.hostname);
+    // Compare the signed strings themselves. URL parsing can silently remove
+    // a default port, user info or path segments from an apparent origin.
+    const destination = payload?.dest;
+    const scheme = "https://";
+    const shopDomain = typeof destination === "string" && destination.startsWith(scheme)
+        ? normalizeShopDomain(destination.slice(scheme.length))
+        : null;
+    const label = shopDomain?.split(".")[0];
 
     if (
-        issuer.protocol !== "https:" ||
-        destination.protocol !== "https:" ||
-        issuer.hostname.toLowerCase() !==
-            destination.hostname.toLowerCase() ||
-        !shopDomain
+        !shopDomain || label.length > 63 || label.endsWith("-") ||
+        destination !== `${scheme}${shopDomain}` ||
+        payload.iss !== `${destination}/admin`
     ) {
         throw new Error("Invalid Shopify session token destination");
     }
@@ -40,7 +35,14 @@ export async function verifySessionToken(token) {
     const { payload } = await jwtVerify(token, secret, {
         algorithms: ["HS256"],
         audience: apiKey,
+        requiredClaims: ["iss", "dest", "exp", "nbf"],
     });
+
+    // JOSE also accepts arrays containing the audience. Shopify Admin ID
+    // tokens must identify this one app with a single client ID.
+    if (payload.aud !== apiKey) {
+        throw new Error("Invalid Shopify session token audience");
+    }
 
     if (
         !Number.isFinite(payload.exp) ||

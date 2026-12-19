@@ -25,8 +25,18 @@ const SHOP_DOMAIN = "managed-install-test.myshopify.com";
 const API_KEY = "managed-install-test-api-key";
 const API_SECRET = "managed-install-test-secret";
 
-process.env.SHOPIFY_API_KEY = API_KEY;
-process.env.SHOPIFY_API_SECRET = API_SECRET;
+// This suite shares a process with SDK and webhook tests. Restore the
+// environment after using a dedicated signing key for the JWT fixtures.
+function useTokenFixture(t) {
+    for (const [name, value] of [["SHOPIFY_API_KEY", API_KEY], ["SHOPIFY_API_SECRET", API_SECRET]]) {
+        const previous = process.env[name];
+        process.env[name] = value;
+        t.after(() => {
+            if (previous === undefined) delete process.env[name];
+            else process.env[name] = previous;
+        });
+    }
+}
 
 function tokenPair(now, suffix = "new") {
     return {
@@ -420,7 +430,7 @@ test("refresh failure finalization does not advance the claimed generation", asy
     const failed = prisma.current();
     assert.equal(failed.authVersion, 22);
     assert.equal(failed.tokenStatus, "REAUTH_REQUIRED");
-    assert.equal(failed.tokenRefreshError, "definitive refresh failure");
+    assert.equal(failed.tokenRefreshError, "Token refresh failed. Re-auth required.");
     assert.equal(failed.tokenRefreshClaimId, null);
 });
 
@@ -762,7 +772,8 @@ test("an uninstall tombstone prevents a stale first-install request from creatin
     assert.equal(shop.refreshToken, null);
 });
 
-test("valid Shopify ID token validates audience and matching shop hosts", async () => {
+test("valid Shopify ID token validates audience and matching shop hosts", async t => {
+    useTokenFixture(t);
     const token = await createIdToken();
     const payload = await verifySessionToken(token);
 
@@ -772,7 +783,131 @@ test("valid Shopify ID token validates audience and matching shop hosts", async 
     );
 });
 
-test("expired Shopify ID token is rejected", async () => {
+
+function signAdminClaims(overrides = {}, options = {}) {
+    const now = Math.floor(Date.now() / 1000);
+    const origin = "https://" + SHOP_DOMAIN;
+    const payload = {
+        iss: origin + "/admin", dest: origin, aud: API_KEY, exp: now + 60, nbf: now - 1,
+        ...overrides,
+    };
+    return new SignJWT(payload)
+        .setProtectedHeader({ alg: options.algorithm || "HS256" })
+        .sign(new TextEncoder().encode(options.secret || API_SECRET));
+}
+
+test("Admin issuer and destination must be exact signed strings for one canonical shop", async t => {
+    useTokenFixture(t);
+    const origin = "https://" + SHOP_DOMAIN;
+    for (const iss of [
+        origin, origin + "/", origin + "/checkout", origin + "/admin/", origin + "/admin/users",
+        origin + "/admin?x=1", origin + "/admin#account", origin + "/a/../admin",
+        origin + "/%61dmin", origin + ":443/admin", "https://staff@" + SHOP_DOMAIN + "/admin",
+        "http://" + SHOP_DOMAIN + "/admin", "https://other.myshopify.com/admin",
+        origin.toUpperCase() + "/admin", [origin + "/admin"], null, undefined,
+    ]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims({ iss })));
+    }
+    for (const dest of [
+        origin + "/", origin + "/admin", origin + ":443", origin + ":8080",
+        origin + "?q=1", origin + "#account", origin + "/a/..", origin + ".invalid",
+        origin + "\n", " " + origin, origin.toUpperCase(), "https://user@" + SHOP_DOMAIN,
+        "https://other.myshopify.com", "http://" + SHOP_DOMAIN, [origin], null, undefined,
+    ]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims({ dest })));
+    }
+    for (const dest of [
+        "https://shop.invalid", "https://myshopify.com", "https://one.two.myshopify.com",
+        "https://shop-.myshopify.com", "https://" + "a".repeat(64) + ".myshopify.com",
+        "https://shop.myshopify.com.invalid", "https://example.myshopify.com:443",
+        "https://shop.myshopify.com/path", "https://shop.myshopify.com.",
+    ]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims({ dest, iss: dest + "/admin" })));
+    }
+});
+
+test("Admin token requires HS256, the app signing key and a single matching client ID", async t => {
+    useTokenFixture(t);
+    for (const aud of [undefined, null, 123, "", "another-client", [API_KEY], [API_KEY, "other"]]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims({ aud })));
+    }
+    for (const options of [{ secret: "unrelated-fixture-key" }, { algorithm: "HS384" }, { algorithm: "HS512" }]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims({}, options)));
+    }
+    const [header, payload] = (await signAdminClaims()).split(".");
+    for (const token of ["bad-token", header + "." + payload + ".", "eyJhbGciOiJub25lIn0." + payload + "."]) {
+        await assert.rejects(verifySessionToken(token));
+    }
+});
+
+test("Admin token requires both time claims and accepts a token for its remaining valid second", async t => {
+    useTokenFixture(t);
+    const now = 1800000000;
+    t.mock.timers.enable({ apis: ["Date"], now: now * 1000 });
+    for (const key of ["exp", "nbf"]) {
+        for (const value of [undefined, null, false, String(now), [now]]) {
+            await assert.rejects(verifySessionToken(await signAdminClaims({ [key]: value })));
+        }
+    }
+    for (const claims of [{ nbf: now + 1 }, { exp: now }, { exp: now - 1 }]) {
+        await assert.rejects(verifySessionToken(await signAdminClaims(claims)));
+    }
+    const current = await signAdminClaims({ nbf: now, exp: now + 1 });
+    const verified = await verifySessionToken(current);
+    assert.equal(getShopDomainFromSessionPayload(verified), SHOP_DOMAIN);
+    t.mock.timers.tick(1000);
+    await assert.rejects(verifySessionToken(current));
+});
+
+test("rejected Admin tokens stop before any installation lookup, exchange or recovery", async t => {
+    useTokenFixture(t);
+    const calls = [];
+    const middleware = createVerifyRequest({
+        isBlocked: () => { calls.push("block list"); return false; },
+        ensureInstallation: async () => { calls.push("installation"); },
+        database: {},
+    });
+    for (const claims of [
+        { iss: "https://" + SHOP_DOMAIN + "/checkout" }, { dest: "https://" + SHOP_DOMAIN + "/admin" },
+        { aud: "different" }, { exp: 1 }, { nbf: undefined },
+    ]) {
+        const req = { headers: { authorization: "Bearer " + await signAdminClaims(claims) } };
+        const res = createResponseRecorder();
+        await middleware(req, res, () => calls.push("next"));
+        assert.equal(res.statusCode, 401);
+        assert.equal(res.headers["X-Shopify-Retry-Invalid-Session-Request"], "1");
+        assert.equal(res.body, "Auth failed");
+        assert.equal(req.shop, undefined);
+        assert.equal(req.recoverRejectedShopToken, undefined);
+    }
+    assert.deepEqual(calls, []);
+});
+
+test("verified token binds onboarding and credential recovery to its merchant despite request selectors", async t => {
+    useTokenFixture(t);
+    const calls = [];
+    const middleware = createVerifyRequest({
+        database: {}, isBlocked: () => false,
+        ensureInstallation: async ({ shopDomain, rejectedShop }) => {
+            calls.push([shopDomain, rejectedShop?.id]);
+            return { id: "owned", shopDomain };
+        },
+    });
+    const other = "different.myshopify.com";
+    const req = {
+        headers: { authorization: "Bearer " + await signAdminClaims(), "x-shopify-shop-domain": other },
+        query: { shop: other }, body: { shop: other, shopDomain: other },
+    };
+    let accepted = 0;
+    await middleware(req, createResponseRecorder(), () => { accepted++; });
+    assert.equal(accepted, 1);
+    assert.equal(req.shop.shopDomain, SHOP_DOMAIN);
+    await req.recoverRejectedShopToken(req.shop);
+    assert.deepEqual(calls, [[SHOP_DOMAIN, undefined], [SHOP_DOMAIN, "owned"]]);
+});
+
+test("expired Shopify ID token is rejected", async t => {
+    useTokenFixture(t);
     const token = await createIdToken({ expiresIn: -10 });
 
     await assert.rejects(
@@ -781,7 +916,8 @@ test("expired Shopify ID token is rejected", async () => {
     );
 });
 
-test("ID-token exchange requests an expiring offline token pair", async () => {
+test("ID-token exchange requests an expiring offline token pair", async t => {
+    useTokenFixture(t);
     const now = Date.now();
     let request;
 

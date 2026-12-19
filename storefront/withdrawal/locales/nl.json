@@ -12,6 +12,7 @@
   "requiredName": "Vul uw naam in.",
   "requiredOrderNumber": "Vul uw bestelnummer in.",
   "connectionIssue": "Verbindingsprobleem. Probeer het opnieuw.",
+  "withdrawalUnavailable": "Er is geen verzoek verstuurd. Gebruik de andere herroepingsoptie van de winkel of neem rechtstreeks contact op met de verkoper via de gegevens in je bestelbevestiging.",
   "withdrawalNotice": "Herroepingsverzoeken moeten doorgaans binnen {days} dagen na ontvangst van uw bestelling worden ingediend.",
   "fallbackTerms": "Raadpleeg de website van de handelaar voor de volledige algemene voorwaarden.",
   "terms": "Voorwaarden",

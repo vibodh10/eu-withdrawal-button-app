@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+      - "/web"
+    schedule:
+      interval: "weekly"
+    # Keep security updates enabled separately in GitHub. Skip routine version PRs.
+    open-pull-requests-limit: 0

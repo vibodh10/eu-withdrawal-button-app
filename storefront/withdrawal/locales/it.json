@@ -12,6 +12,7 @@
   "requiredName": "Inserisci il tuo nome.",
   "requiredOrderNumber": "Inserisci il numero dell’ordine.",
   "connectionIssue": "Problema di connessione. Riprova.",
+  "withdrawalUnavailable": "Nessuna richiesta è stata inviata. Per recedere, usa l’altra modalità offerta dal negozio o contatta direttamente il venditore ai recapiti indicati nella conferma dell’ordine.",
   "withdrawalNotice": "Le richieste di recesso devono generalmente essere inviate entro {days} giorni dalla ricezione dell’ordine.",
   "fallbackTerms": "Consulta il sito del venditore per leggere tutti i termini e le condizioni.",
   "terms": "Termini e condizioni",

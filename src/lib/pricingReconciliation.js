@@ -1,4 +1,6 @@
+import { diagnosticCode } from "./diagnostics.js";
 import {
+    ShopifyPricingStateChangedError,
     shopifyPartnerGraphql,
     syncManagedPricingForShop,
 } from "./shopify.js";
@@ -109,7 +111,11 @@ export async function reconcileStaleManagedPricingShops({
             result.failed += 1;
             result.failures.push({
                 shop: shop.shopDomain,
-                error: error?.message || "Unknown pricing reconciliation error",
+                error: error instanceof ShopifyPricingStateChangedError &&
+                    error.message === "Shop was uninstalled during Shopify pricing reconciliation"
+                    ? "Shop was uninstalled during Shopify pricing reconciliation"
+                    : "Pricing reconciliation failed.",
+                code: diagnosticCode(error),
             });
         }
     }

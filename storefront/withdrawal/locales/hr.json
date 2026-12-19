@@ -12,6 +12,7 @@
   "requiredName": "Unesite svoje ime i prezime.",
   "requiredOrderNumber": "Unesite broj narudžbe.",
   "connectionIssue": "Problem s vezom. Pokušajte ponovno.",
+  "withdrawalUnavailable": "Zahtjev nije poslan. Za raskid ugovora upotrijebite drugu mogućnost trgovine ili se izravno obratite trgovcu putem podataka u potvrdi narudžbe.",
   "withdrawalNotice": "Zahtjev za jednostrani raskid ugovora obično je potrebno poslati u roku od {days} dana od primitka narudžbe.",
   "fallbackTerms": "Potpune uvjete pronađite na internetskoj stranici trgovca.",
   "terms": "Uvjeti",

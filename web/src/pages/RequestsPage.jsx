@@ -1,3 +1,4 @@
+import { report } from "../diagnostics.js";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -23,7 +24,7 @@ import {
 import {
     apiGet,
     apiSend,
-    getAuthHeaders,
+    apiDownload,
 } from "../api";
 
 const STATUSES = [
@@ -180,7 +181,7 @@ export default function RequestsPage() {
     }
 
     useEffect(() => {
-        load();
+        load().catch(report.requests);
     }, []);
 
     // Preserve the existing custom horizontal scrollbar.
@@ -241,7 +242,7 @@ export default function RequestsPage() {
                 )
             );
         } catch (error) {
-            console.error(error);
+            report.update();
 
             alert(t("requests.errors.update"));
         } finally {
@@ -253,18 +254,7 @@ export default function RequestsPage() {
         if (!isPro) return;
 
         try {
-            const headers = await getAuthHeaders();
-
-            const response = await fetch(
-                "/admin/export.csv",
-                { headers }
-            );
-
-            if (!response.ok) {
-                throw new Error("CSV export failed");
-            }
-
-            const blob = await response.blob();
+            const blob = await apiDownload("/admin/export.csv");
             const url = window.URL.createObjectURL(blob);
 
             const link = document.createElement("a");
@@ -275,7 +265,7 @@ export default function RequestsPage() {
 
             window.URL.revokeObjectURL(url);
         } catch (error) {
-            console.error(error);
+            report.export();
 
             alert(t("requests.errors.export"));
         }
@@ -298,7 +288,7 @@ export default function RequestsPage() {
 
             await load();
         } catch (error) {
-            console.error(error);
+            report.customer();
 
             alert(t("requests.errors.temporary"));
         }
@@ -317,7 +307,7 @@ export default function RequestsPage() {
                 )
             );
         } catch (error) {
-            console.error(error);
+            report.delete();
 
             alert(t("requests.errors.temporary"));
             return;
@@ -334,7 +324,7 @@ export default function RequestsPage() {
         try {
             await load();
         } catch (error) {
-            console.error("Reload failed", error);
+            report.requests();
         }
     }
 

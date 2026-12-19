@@ -12,6 +12,7 @@
   "requiredName": "Introduza o seu nome.",
   "requiredOrderNumber": "Introduza o número da encomenda.",
   "connectionIssue": "Problema de ligação. Tente novamente.",
+  "withdrawalUnavailable": "Não foi enviado nenhum pedido. Para exercer o direito de livre resolução, utilize a outra opção da loja ou contacte diretamente o comerciante através dos dados na confirmação da encomenda.",
   "withdrawalNotice": "Os pedidos de livre resolução devem normalmente ser apresentados no prazo de {days} dias após a receção da encomenda.",
   "fallbackTerms": "Consulte o site do comerciante para conhecer todos os termos e condições.",
   "terms": "Termos e condições",

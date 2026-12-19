@@ -12,6 +12,7 @@
   "requiredName": "Introduce tu nombre.",
   "requiredOrderNumber": "Introduce el número de pedido.",
   "connectionIssue": "Problema de conexión. Inténtalo de nuevo.",
+  "withdrawalUnavailable": "No se ha enviado ninguna solicitud. Para desistir, usa la otra opción de la tienda o contacta directamente con el vendedor mediante los datos de la confirmación del pedido.",
   "withdrawalNotice": "Las solicitudes de desistimiento normalmente deben enviarse en un plazo de {days} días desde la recepción del pedido.",
   "fallbackTerms": "Consulta el sitio web del comercio para ver los términos y condiciones completos.",
   "terms": "Términos y condiciones",

@@ -1,3 +1,5 @@
+import "../src/lib/processDiagnostics.js";
+import { log } from "../src/lib/diagnostics.js";
 import "dotenv/config";
 
 import { validatePricingConfiguration } from "../src/lib/shopify.js";
@@ -14,11 +16,7 @@ if (paidMaxAgeMs <= reconciliation.staleAfterMs) {
     );
 }
 
-console.log(JSON.stringify({
-    legacyFreeHandle: pricing.legacyFreeHandle,
-    configuredPaidHandles: [...pricing.paidHandles].sort(),
-    paidEntitlementMaxAgeMinutes: paidMaxAgeMs / 60_000,
-    reconciliationStaleAfterMinutes:
-        reconciliation.staleAfterMs / 60_000,
-    partnerRequestIntervalMs: reconciliation.partnerRequestIntervalMs,
-}));
+log.pricingConfig(
+    pricing.paidHandles.size, paidMaxAgeMs,
+    reconciliation.staleAfterMs, reconciliation.partnerRequestIntervalMs
+);

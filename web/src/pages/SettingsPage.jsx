@@ -19,7 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { apiGet, apiSend } from "../api.js";
+import { apiErrorMessage, apiGet, apiSend } from "../api.js";
 import AdminLanguageSelector from "../components/AdminLanguageSelector.jsx";
 
 const LANGUAGE_OPTIONS = [
@@ -102,6 +102,8 @@ function cloneForm(form) {
 function normaliseForm(form) {
     return {
         ...form,
+        // The Shopify save-bar bridge only needs to know that a password was entered.
+        smtpPassword: Boolean(form.smtpPassword),
         enabledLanguages: [...(form.enabledLanguages || [])].sort(),
         withdrawalDays: String(form.withdrawalDays ?? ""),
         smtpPort: String(form.smtpPort ?? ""),
@@ -111,6 +113,16 @@ function normaliseForm(form) {
 function formsAreEqual(a, b) {
     return JSON.stringify(normaliseForm(a)) ===
         JSON.stringify(normaliseForm(b));
+}
+
+const smtpIdentityFields = ["smtpHost", "smtpPort", "smtpSecure", "smtpUsername"];
+
+function smtpIdentityChanged(form, saved) {
+    const host = value => value.trim().toLowerCase().replace(/\.$/, "");
+    return host(form.smtpHost) !== host(saved.smtpHost) ||
+        form.smtpPort !== saved.smtpPort ||
+        form.smtpSecure !== saved.smtpSecure ||
+        form.smtpUsername.trim() !== saved.smtpUsername.trim();
 }
 
 function statusLabel(value, t) {
@@ -187,6 +199,7 @@ export default function SettingsPage({
 
     const [smtpStatus, setSmtpStatus] = useState({
         hasPassword: Boolean(boot.shop?.smtpHasPassword),
+        requiresPassword: Boolean(boot.shop?.smtpRequiresPassword),
         verifiedAt: boot.shop?.smtpVerifiedAt || null,
         lastError: boot.shop?.smtpLastError || null,
         testing: false,
@@ -208,6 +221,15 @@ export default function SettingsPage({
     const hasUnsavedChanges =
         templateLoaded &&
         !formsAreEqual(form, savedFormRef.current);
+
+    const smtpChanged = Object.keys(form).some(key =>
+        (key.startsWith("smtp") || key === "emailDeliveryMethod") &&
+        form[key] !== savedFormRef.current[key]
+    );
+    const needsReentry = smtpStatus.hasPassword &&
+        (smtpStatus.requiresPassword || smtpIdentityChanged(form, savedFormRef.current));
+    const canReusePassword = smtpStatus.hasPassword && !needsReentry;
+    const invalidPortSecurity = form.smtpPort === "465" && !form.smtpSecure;
 
     /*
      * Preserve Shopify's automatic save bar integration.
@@ -325,6 +347,17 @@ export default function SettingsPage({
     function updateField(key, value) {
         clearError();
 
+        if (key === "emailDeliveryMethod" && value !== "SMTP") {
+            // Never submit a hidden SMTP password with a different delivery method.
+            const saved = savedFormRef.current;
+            setForm(current => ({
+                ...current,
+                ...Object.fromEntries(Object.entries(saved).filter(([name]) => name.startsWith("smtp"))),
+                emailDeliveryMethod: value,
+                smtpPassword: "",
+            }));
+            return;
+        }
         setForm((current) => ({
             ...current,
             [key]: value,
@@ -337,12 +370,9 @@ export default function SettingsPage({
         setForm((current) => ({
             ...current,
             [key]: value,
-        }));
-
-        setSmtpStatus((current) => ({
-            ...current,
-            verifiedAt: null,
-            lastError: null,
+            ...(smtpIdentityFields.includes(key) && current[key] !== value ? { smtpPassword: "" } : {}),
+            ...(key === "smtpPort" && value === "465" ? { smtpSecure: true } : {}),
+            ...(key === "smtpPort" && value === "587" ? { smtpSecure: false } : {}),
         }));
     }
 
@@ -418,10 +448,11 @@ export default function SettingsPage({
                     withdrawalDays: form.withdrawalDays,
                     emailDeliveryMethod: form.emailDeliveryMethod,
 
-                    ...(boot.isPro
+                    ...(boot.isPro && smtpChanged && form.emailDeliveryMethod !== "SMTP"
+                        ? { smtpEnabled: false } : {}),
+                    ...(boot.isPro && smtpChanged && form.emailDeliveryMethod === "SMTP"
                         ? {
-                            smtpEnabled:
-                                form.emailDeliveryMethod === "SMTP",
+                            smtpEnabled: true,
                             smtpHost: form.smtpHost,
                             smtpPort: Number(form.smtpPort),
                             smtpSecure: form.smtpSecure,
@@ -448,6 +479,7 @@ export default function SettingsPage({
                 setSmtpStatus((current) => ({
                     ...current,
                     hasPassword: Boolean(savedSmtp.smtpHasPassword),
+                    requiresPassword: Boolean(savedSmtp.smtpRequiresPassword),
                     verifiedAt: savedSmtp.smtpVerifiedAt || null,
                     lastError: savedSmtp.smtpLastError || null,
                 }));
@@ -462,7 +494,7 @@ export default function SettingsPage({
         } catch (error) {
             setState({
                 saving: false,
-                error: error.message || t("settings.errors.save"),
+                error: apiErrorMessage(error) || t("settings.errors.save"),
             });
         }
     }
@@ -496,13 +528,14 @@ export default function SettingsPage({
                 hasPassword: Boolean(
                     response.settings?.smtpHasPassword
                 ),
+                requiresPassword: Boolean(response.settings?.smtpRequiresPassword),
                 verifiedAt:
                     response.settings?.smtpVerifiedAt || null,
                 lastError: null,
             }));
         } catch (error) {
             const message =
-                error.message || t("settings.email.errors.smtpFailed");
+                apiErrorMessage(error) || t("settings.email.errors.smtpFailed");
 
             setSmtpStatus((current) => ({
                 ...current,
@@ -547,6 +580,7 @@ export default function SettingsPage({
 
             setSmtpStatus({
                 hasPassword: false,
+                requiresPassword: false,
                 verifiedAt: null,
                 lastError: null,
                 testing: false,
@@ -568,7 +602,7 @@ export default function SettingsPage({
             setState((current) => ({
                 ...current,
                 error:
-                    error.message || t("settings.email.errors.disconnectSmtp"),
+                    apiErrorMessage(error) || t("settings.email.errors.disconnectSmtp"),
             }));
         }
     }
@@ -630,7 +664,7 @@ export default function SettingsPage({
             await onReload?.({ silent: true });
         } catch (error) {
             const message =
-                error.message ||
+                apiErrorMessage(error) ||
                 "Could not create the sending domain.";
 
             setDomainState((current) => ({
@@ -693,7 +727,7 @@ export default function SettingsPage({
             });
         } catch (error) {
             const message =
-                error.message ||
+                apiErrorMessage(error) ||
                 "Could not refresh the sending domain.";
 
             setDomainState((current) => ({
@@ -732,7 +766,7 @@ export default function SettingsPage({
             }));
         } catch (error) {
             const message =
-                error.message ||
+                apiErrorMessage(error) ||
                 "Could not start domain verification.";
 
             setDomainState((current) => ({
@@ -810,7 +844,7 @@ export default function SettingsPage({
             await onReload?.({ silent: true });
         } catch (error) {
             const message =
-                error.message ||
+                apiErrorMessage(error) ||
                 "Could not save the sender address.";
 
             setDomainState((current) => ({
@@ -877,7 +911,7 @@ export default function SettingsPage({
             await onReload?.({ silent: true });
         } catch (error) {
             const message =
-                error.message ||
+                apiErrorMessage(error) ||
                 "Could not remove the sending domain.";
 
             setDomainState((current) => ({
@@ -1227,12 +1261,12 @@ export default function SettingsPage({
                                             {statusLabel(domainState.status, t)}
                                         </Badge>
                                     ) : form.emailDeliveryMethod === "SMTP" &&
-                                    smtpStatus.verifiedAt ? (
+                                    !smtpChanged && canReusePassword && !smtpStatus.lastError && smtpStatus.verifiedAt ? (
                                         <Badge tone="success">
                                             {t("settings.email.connected")}
                                         </Badge>
                                     ) : form.emailDeliveryMethod === "SMTP" &&
-                                    smtpStatus.lastError ? (
+                                    !smtpChanged && smtpStatus.lastError ? (
                                         <Badge tone="critical">
                                             {t("settings.email.connectionFailed")}
                                         </Badge>
@@ -1463,9 +1497,11 @@ export default function SettingsPage({
                                 {boot.isPro &&
                                     form.emailDeliveryMethod === "SMTP" && (
                                         <BlockStack gap="300">
-                                            <Banner tone="info">
+                                            <Banner tone={needsReentry || invalidPortSecurity ? "warning" : "info"}>
                                                 <Text as="p">
-                                                    {t("settings.email.smtp.intro")}
+                                                    {t(needsReentry || invalidPortSecurity
+                                                        ? "settings.email.smtp.reenterPassword"
+                                                        : "settings.email.smtp.intro")}
                                                 </Text>
                                             </Banner>
 
@@ -1496,6 +1532,7 @@ export default function SettingsPage({
                                                     {
                                                         label: t("settings.email.smtp.starttls"),
                                                         value: "starttls",
+                                                        disabled: form.smtpPort === "465",
                                                     },
                                                     {
                                                         label: t("settings.email.smtp.ssl"),
@@ -1529,7 +1566,7 @@ export default function SettingsPage({
                                                     updateSmtpField("smtpPassword", value)
                                                 }
                                                 placeholder={
-                                                    smtpStatus.hasPassword
+                                                    canReusePassword
                                                         ? t(
                                                             "settings.email.smtp.savedPasswordPlaceholder"
                                                         )
@@ -1538,7 +1575,7 @@ export default function SettingsPage({
                                                         )
                                                 }
                                                 helpText={
-                                                    smtpStatus.hasPassword
+                                                    canReusePassword
                                                         ? t("settings.email.smtp.savedPasswordHelp")
                                                         : t("settings.email.smtp.newPasswordHelp")
                                                 }
@@ -1569,7 +1606,7 @@ export default function SettingsPage({
                                                 autoComplete="email"
                                             />
 
-                                            {smtpStatus.lastError && (
+                                            {!smtpChanged && smtpStatus.lastError && (
                                                 <Banner
                                                     tone="critical"
                                                     title={t(
@@ -1587,7 +1624,7 @@ export default function SettingsPage({
                                                     onClick={testSmtpConnection}
                                                     loading={smtpStatus.testing}
                                                     disabled={
-                                                        state.saving || hasUnsavedChanges
+                                                        state.saving || hasUnsavedChanges || !canReusePassword || invalidPortSecurity
                                                     }
                                                 >
                                                     {t("settings.email.smtp.test")}

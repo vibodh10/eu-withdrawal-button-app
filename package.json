@@ -22,8 +22,8 @@
   "dependencies": {
     "@prisma/client": "^5.22.0",
     "@shopify/app-bridge-utils": "^3.5.1",
-    "@shopify/shopify-api": "^13.0.0",
-    "@shopify/shopify-app-session-storage-sqlite": "^6.0.0",
+    "@shopify/shopify-api": "15.1.5",
+    "@shopify/shopify-app-session-storage-sqlite": "8.0.6",
     "compression": "^1.7.5",
     "concurrently": "^9.1.2",
     "cookie-parser": "^1.4.7",
@@ -41,6 +41,6 @@
     "resend": "^6.12.2"
   },
   "devDependencies": {
-    "@shopify/cli": "^4.6.1"
+    "@shopify/cli": "^5.2.3"
   }
 }

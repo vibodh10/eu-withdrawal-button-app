@@ -1,3 +1,4 @@
+import { log } from "../lib/diagnostics.js";
 import express from "express";
 import { prisma } from "../lib/db.js";
 import verifyRequest from "../middleware/verifyRequest.js";
@@ -25,7 +26,7 @@ function publicBillingShopView(shop) {
 billingRouter.use(verifyRequest);
 
 // 📊 Status
-billingRouter.get("/status", async (req, res) => {
+billingRouter.get("/status", (req, res) => {
   const shop = req.shop; // ✅ already loaded
 
   res.json({
@@ -39,7 +40,7 @@ billingRouter.get("/status", async (req, res) => {
 });
 
 // 💳 Open Shopify pricing page
-billingRouter.post("/manage", async (req, res) => {
+billingRouter.post("/manage", (req, res) => {
   const shop = req.shop;
 
   res.json({
@@ -54,7 +55,9 @@ billingRouter.post("/sync", async (req, res) => {
   const shop = req.shop;
 
   try {
-    const result = await syncManagedPricingForShop(prisma, shop);
+    const result = await syncManagedPricingForShop(prisma, shop, {
+      recoverRejectedToken: req.recoverRejectedShopToken,
+    });
 
     res.json({
       ok: true,
@@ -64,7 +67,7 @@ billingRouter.post("/sync", async (req, res) => {
       source: result.source
     });
   } catch (error) {
-    console.error(error);
+    log.billingFailed(error);
     res.status(500).json({ error: "Failed to sync billing state" });
   }
 });

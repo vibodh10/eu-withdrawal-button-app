@@ -12,6 +12,7 @@
   "requiredName": "Adja meg a nevét.",
   "requiredOrderNumber": "Adja meg a rendelésszámot.",
   "connectionIssue": "Kapcsolódási probléma. Próbálja újra.",
+  "withdrawalUnavailable": "A kérelem elküldése nem történt meg. Az elálláshoz használja az áruház másik lehetőségét, vagy forduljon közvetlenül a kereskedőhöz a rendelés visszaigazolásában szereplő elérhetőségeken.",
   "withdrawalNotice": "Az elállási kérelmet általában a rendelés kézhezvételétől számított {days} napon belül kell benyújtani.",
   "fallbackTerms": "A teljes szerződési feltételeket a kereskedő weboldalán találja.",
   "terms": "Feltételek",

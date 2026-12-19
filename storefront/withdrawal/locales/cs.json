@@ -12,6 +12,7 @@
   "requiredName": "Zadejte své jméno.",
   "requiredOrderNumber": "Zadejte číslo objednávky.",
   "connectionIssue": "Problém s připojením. Zkuste to znovu.",
+  "withdrawalUnavailable": "Žádost nebyla odeslána. Pro odstoupení od smlouvy využijte jinou možnost obchodu nebo kontaktujte přímo prodejce pomocí údajů v potvrzení objednávky.",
   "withdrawalNotice": "Žádost o odstoupení je obvykle nutné podat do {days} dnů od převzetí objednávky.",
   "fallbackTerms": "Úplné obchodní podmínky naleznete na webových stránkách obchodníka.",
   "terms": "Podmínky",

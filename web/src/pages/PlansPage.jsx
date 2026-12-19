@@ -13,7 +13,7 @@ import {
     Badge,
 } from "@shopify/polaris";
 
-import { openManagedPricing } from "../api";
+import { apiErrorMessage, openManagedPricing } from "../api";
 import FeatureList from "../components/FeatureList.jsx";
 
 export default function PlansPage({ boot }) {
@@ -49,7 +49,7 @@ export default function PlansPage({ boot }) {
             setState({
                 working: false,
                 error:
-                    error.message ||
+                    apiErrorMessage(error) ||
                     t("plans.errors.openFailed"),
             });
         }

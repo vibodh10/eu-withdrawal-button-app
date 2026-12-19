@@ -12,6 +12,7 @@
   "requiredName": "Vnesite svoje ime.",
   "requiredOrderNumber": "Vnesite številko naročila.",
   "connectionIssue": "Težava s povezavo. Poskusite znova.",
+  "withdrawalUnavailable": "Zahtevek ni bil poslan. Za odstop od pogodbe uporabite drugo možnost trgovine ali se neposredno obrnite na trgovca prek podatkov v potrditvi naročila.",
   "withdrawalNotice": "Zahtevo za odstop od pogodbe je običajno treba poslati v {days} dneh po prejemu naročila.",
   "fallbackTerms": "Celotne pogoje najdete na spletnem mestu trgovca.",
   "terms": "Pogoji",

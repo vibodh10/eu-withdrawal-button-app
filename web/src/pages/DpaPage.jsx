@@ -1,3 +1,4 @@
+import { report } from "../diagnostics.js";
 
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,7 +21,7 @@ import { normalizeAdminLanguage } from "../i18n";
 
 import { EU_LANGUAGE_OPTIONS as LANGUAGE_OPTIONS } from "../../../shared/euLanguages.js";
 
-export default function DpaPage({ onAccepted }) {
+export default function DpaPage({ onAccepted, requiredFrom }) {
     const { i18n } = useTranslation();
 
     const [step, setStep] = useState(1);
@@ -67,11 +68,13 @@ export default function DpaPage({ onAccepted }) {
         try {
             await apiSend("/admin/dpa/accept", "POST", {
                 adminLocale: language,
+                accepted: checked,
+                dpaRequiredFrom: requiredFrom,
             });
 
             await onAccepted?.({ silent: true });
         } catch (err) {
-            console.error("DPA acceptance failed:", err);
+            report.dpa();
             setError(translate("onboarding.error"));
         } finally {
             setLoading(false);
@@ -92,6 +95,9 @@ export default function DpaPage({ onAccepted }) {
             }
         >
             <BlockStack gap="400">
+                <Banner tone="warning">
+                    <Text as="p">{translate("onboarding.dpaRecovery")}</Text>
+                </Banner>
                 {step === 1 && (
                     <Card>
                         <BlockStack gap="400">

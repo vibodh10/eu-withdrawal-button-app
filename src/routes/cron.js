@@ -1,3 +1,4 @@
+import { diagnosticCode, log } from "../lib/diagnostics.js";
 // /src/routes/cron.js
 import express from "express";
 import { prisma } from "../lib/db.js";
@@ -24,9 +25,7 @@ function requireCronSecret(
         req.get("x-cron-secret");
 
     if (!expected) {
-        console.error(
-            "CRON_SECRET is not configured."
-        );
+        log.cronUnavailable();
 
         return res.status(503).json({
             error:
@@ -110,35 +109,27 @@ cronRouter.post(
                 await refreshAndSaveOfflineToken(shop);
                 result.refreshed += 1;
 
-                console.log(
-                    `Token refreshed for ${shop.shopDomain}`
-                );
+                log.refreshed();
             } catch (error) {
                 result.failed += 1;
 
                 result.failures.push({
                     shop: shop.shopDomain,
-                    error:
-                        error.message ||
-                        "Unknown token refresh error",
+                    error: "Token refresh failed.",
+                    code: diagnosticCode(error),
                 });
 
-                console.error(
-                    `Token refresh failed for ${shop.shopDomain}:`,
-                    error
-                );
+                log.refreshFailed(error);
             }
         }
 
         return res.json(result);
     } catch (error) {
-        console.error("Token cron failed:", error);
+        log.tokenCronFailed(error);
 
         return res.status(500).json({
             success: false,
-            error:
-                error.message ||
-                "Token cron failed.",
+            error: "Token cron failed.",
         });
     }
 });
@@ -153,18 +144,15 @@ cronRouter.post(
             });
 
             if (!result.success) {
-                console.error(
-                    "Shopify pricing reconciliation completed with failures:",
-                    result.failures
-                );
+                log.pricingSummary(result.checked, result.failed);
             }
 
             return res.status(result.success ? 200 : 503).json(result);
         } catch (error) {
-            console.error("Shopify pricing reconciliation failed:", error);
+            log.pricingCronFailed(error);
             return res.status(500).json({
                 success: false,
-                error: error?.message || "Pricing reconciliation failed",
+                error: "Pricing reconciliation failed",
             });
         }
     }
@@ -214,11 +202,11 @@ cronRouter.post(
                 }
             );
 
-        console.log("Cleanup run:", result.count);
+        log.cleaned(result.count);
 
         res.json({ success: true, deleted: result.count });
     } catch (err) {
-        console.error("Cleanup failed:", err);
+        log.cleanupFailed(err);
         res.status(500).send("error");
     }
 });

@@ -12,6 +12,7 @@
   "requiredName": "Zadajte svoje meno.",
   "requiredOrderNumber": "Zadajte číslo objednávky.",
   "connectionIssue": "Problém s pripojením. Skúste to znova.",
+  "withdrawalUnavailable": "Žiadosť nebola odoslaná. Na odstúpenie od zmluvy využite inú možnosť obchodu alebo kontaktujte priamo predajcu pomocou údajov v potvrdení objednávky.",
   "withdrawalNotice": "Žiadosť o odstúpenie je zvyčajne potrebné podať do {days} dní od prevzatia objednávky.",
   "fallbackTerms": "Úplné obchodné podmienky nájdete na webovej stránke obchodníka.",
   "terms": "Podmienky",

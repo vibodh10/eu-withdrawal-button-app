@@ -12,6 +12,7 @@
   "requiredName": "Sisestage oma nimi.",
   "requiredOrderNumber": "Sisestage tellimuse number.",
   "connectionIssue": "Ühendusprobleem. Proovige uuesti.",
+  "withdrawalUnavailable": "Taotlust ei saadetud. Taganemiseks kasutage poe teist võimalust või võtke kaupmehega otse ühendust tellimuse kinnituses toodud kontaktandmetel.",
   "withdrawalNotice": "Taganemistaotlus tuleb tavaliselt esitada {days} päeva jooksul pärast tellimuse kättesaamist.",
   "fallbackTerms": "Täielikud tingimused leiate kaupmehe veebisaidilt.",
   "terms": "Tingimused",

@@ -10,6 +10,7 @@ export const errorKeys = {
     'Invalid submission details.': 'invalidDetails',
     'Too many withdrawal requests. Please try again later.': 'tooManyRequests',
     'Shop is not installed.': 'shopNotInstalled',
+    'This form is unavailable. Contact the merchant directly to withdraw.': 'withdrawalUnavailable',
     'The merchant must activate a paid app plan.': 'planRequired',
     'We could not verify the order details provided. Check the order number and email address and try again.': 'orderDetailsUnverified',
     'We could not verify the order date. Please try again later.': 'orderDateUnverified',

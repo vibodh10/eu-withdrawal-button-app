@@ -68,57 +68,66 @@ test('the presentation map covers every existing storefront API error without ch
     }
 });
 
-// A small DOM boundary harness executes the actual shipping classic script. It
-// records markup and events; real layout/native validity remain storefront QA.
+// Exercise the shipped classic script. Record the nodes it actually creates
+// and fail if any part of the modal is sent through an HTML parser.
 class Element {
     constructor(tag = 'div') {
         this.tag = tag;
         this.dataset = {};
         this.style = {};
-        this.children = [];
+        this.attributes = {};
+        this.childNodes = [];
         this.events = {};
         this.classList = { contains: () => false };
-        this._html = '';
+        if (tag === 'form') {
+            this.values = { customerName: 'Customer', customerEmail: 'customer@example.com', orderNumber: '#1234', reason: '' };
+        }
     }
-    appendChild(child) { this.children.push(child); }
+    get children() { return this.childNodes.filter((child) => child instanceof Element); }
+    get firstElementChild() { return this.children[0] || null; }
+    appendChild(child) { this.childNodes.push(child); return child; }
+    append(...nodes) { this.childNodes.push(...nodes); }
+    replaceChildren(...nodes) { this.childNodes = nodes; }
+    set textContent(value) { this.childNodes = [String(value)]; }
+    get textContent() { return this.childNodes.map((child) => typeof child === 'string' ? child : child.textContent).join(''); }
+    set innerHTML(_) { assert.fail('Dynamic form content must not be parsed as HTML'); }
+    setAttribute(key, value) { this.attributes[key] = String(value); }
+    getAttribute(key) { return this.attributes[key] ?? null; }
+    setCustomValidity(message) { this.validationMessage = message; }
+    reset() { this.wasReset = true; }
     addEventListener(name, callback) { (this.events[name] ||= []).push(callback); }
     async fire(name, event = {}) {
         for (const callback of this.events[name] || []) await callback({ target: this, currentTarget: this, preventDefault() {}, ...event });
     }
-    set innerHTML(value) {
-        this._html = value;
-        this.close = new Element('button');
-        this.status = new Element('p');
-        this.select = value.includes('data-language-select') ? new Element('select') : null;
-        this.form = new Element('form');
-        this.form.submit = new Element('button');
-        this.form.fields = ['customerName', 'customerEmail', 'orderNumber'].map((name) => {
-            const field = new Element('input');
-            field.name = name;
-            field.setCustomValidity = (message) => { field.validationMessage = message; };
-            return field;
-        });
-        this.form.querySelectorAll = () => this.form.fields;
-        this.form.querySelector = () => this.form.submit;
-        this.form.values = { customerName: 'Customer', customerEmail: 'customer@example.com', orderNumber: '#1234', reason: '' };
-        this.form.reset = () => { this.form.wasReset = true; };
+    querySelectorAll(selector) {
+        const matches = (child) => {
+            if (selector === 'button[type="submit"]') return child.tag === 'button' && child.type === 'submit';
+            if (selector.startsWith('[')) return child.getAttribute(selector.slice(1, -1)) !== null;
+            return child.tag === selector;
+        };
+        return this.children.flatMap((child) => [
+            ...(matches(child) ? [child] : []), ...child.querySelectorAll(selector),
+        ]);
     }
-    get innerHTML() { return this._html; }
-    querySelector(selector) {
-        return { '[data-close]': this.close, '[data-status]': this.status, '[data-language-select]': this.select, '[data-form]': this.form }[selector];
-    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    get close() { return this.querySelector('[data-close]'); }
+    get status() { return this.querySelector('[data-status]'); }
+    get select() { return this.querySelector('[data-language-select]'); }
+    get form() { return this.querySelector('[data-form]'); }
+    get submit() { return this.querySelector('button[type="submit"]'); }
+    get fields() { return this.querySelectorAll('input'); }
 }
 
-function storefront({ settings = {}, locale = 'en', label = 'EU Withdrawal Request', floating = false, failSettings = false, code = asset } = {}) {
+function storefront({ settings = {}, locale = 'en', label = 'EU Withdrawal Request', floating = false, dataset = {}, failSettings = false, code = asset } = {}) {
     const root = new Element();
-    root.dataset = { locale, buttonLabel: label };
+    root.dataset = { locale, buttonLabel: label, ...dataset };
     root.classList.contains = () => floating;
     const body = new Element('body');
     const requests = [];
     let response = { ok: true, data: { reference: 'REF-1' } };
-    const document = { querySelectorAll: () => [root], createElement: (tag) => new Element(tag), body };
+    const document = { baseURI: 'https://shop.example/de/products/item', querySelectorAll: () => [root], createElement: (tag) => new Element(tag), body };
     const context = vm.createContext({
-        document,
+        document, URL,
         console: { log() {}, error() {} },
         setTimeout() {},
         FormData: class { constructor(form) { this.form = form; } entries() { return Object.entries(this.form.values); } },
@@ -126,7 +135,7 @@ function storefront({ settings = {}, locale = 'en', label = 'EU Withdrawal Reque
             requests.push({ url, options });
             if (url.endsWith('/settings')) {
                 if (failSettings) throw new Error('Offline');
-                return { json: async () => settings };
+                return { ok: true, json: async () => ({ withdrawalAvailable: true, ...settings }) };
             }
             if (response.networkError) throw new Error('Offline');
             return { ok: response.ok, json: async () => response.data };
@@ -149,10 +158,14 @@ for (const language of languages) {
         await page.button.fire('click');
         assert.equal(page.modal.lang, language);
         assert.equal(page.button.textContent, translations[language].launcher);
-        assert.ok(page.modal.innerHTML.includes(translations[language].withdrawalNotice.replace('{days}', '30')));
-        assert.ok(page.modal.innerHTML.includes(`aria-label="${translations[language].close}"`));
-        assert.ok(page.modal.innerHTML.includes(`aria-label="${translations[language].language}"`));
-        assert.match(page.modal.innerHTML, /role="status" aria-live="polite"/);
+        assert.equal(page.modal.querySelector('p').textContent, translations[language].withdrawalNotice.replace('{days}', '30'));
+        assert.equal(page.modal.close.getAttribute('aria-label'), translations[language].close);
+        assert.equal(page.modal.select.getAttribute('aria-label'), translations[language].language);
+        assert.equal(page.modal.status.getAttribute('role'), 'status');
+        assert.equal(page.modal.status.getAttribute('aria-live'), 'polite');
+        assert.equal(page.modal.querySelector('h3').textContent, translations[language].heading);
+        assert.equal(page.modal.form.submit.textContent, translations[language].submit);
+        assert.deepEqual(page.modal.form.fields.map((input) => input.name), ['customerName', 'customerEmail', 'orderNumber']);
         for (const field of page.modal.form.fields) {
             await field.fire('invalid');
             const key = field.name === 'customerEmail' ? 'invalidEmail' : field.name === 'customerName' ? 'requiredName' : 'requiredOrderNumber';
@@ -206,12 +219,13 @@ test('language fallback, merchant-enabled languages and custom launcher labels a
         assert.equal(page.modal.lang, expected);
         assert.equal(page.button.textContent, 'Merchant wording');
         assert.equal(!!page.modal.select, (settings.enabledLanguages.filter((code) => languages.includes(code)).length > 1));
-        assert.ok(!page.modal.innerHTML.includes('value="xx"'));
+        assert.ok(!page.modal.querySelectorAll('option').some((option) => option.value === 'xx'));
     }
     const page = storefront({ failSettings: true, locale: 'de-DE' });
     assert.equal(page.button.textContent, translations.de.launcher);
     await page.button.fire('click');
-    assert.equal(page.modal.lang, 'en', 'existing settings-fetch failure fallback');
+    assert.equal(page.modal.lang, 'de', 'unverified availability uses the supported theme language');
+    assert.equal(page.modal.querySelector('p').textContent, translations.de.withdrawalUnavailable);
 });
 
 test('repeated asset loads initialise each root once and retain floating positioning', async () => {
@@ -232,16 +246,263 @@ test('repeated asset loads initialise each root once and retain floating positio
     }
 });
 
-test('translated quotes are escaped in attributes and interpolated text cannot inject HTML', async () => {
+test('translated quotes stay in the intended attributes and interpolated text cannot inject HTML', async () => {
     const resources = structuredClone(translations);
     resources.en.name = 'Name " autofocus onfocus="alert(1)';
     resources.en.close = 'Close & "return"';
     const page = storefront({ code: buildAsset(resources), settings: { withdrawalDays: '<img src=x onerror=alert(1)>' } });
     await page.button.fire('click');
-    assert.ok(page.modal.innerHTML.includes('aria-label="Name &quot; autofocus onfocus=&quot;alert(1)"'));
-    assert.ok(page.modal.innerHTML.includes('aria-label="Close &amp; &quot;return&quot;"'));
-    assert.ok(page.modal.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
-    assert.ok(!page.modal.innerHTML.includes('<img'));
+    const name = page.modal.form.fields[0];
+    assert.equal(name.getAttribute('aria-label'), resources.en.name);
+    assert.equal(name.placeholder, resources.en.name);
+    assert.equal(name.getAttribute('onfocus'), null);
+    assert.equal(page.modal.close.getAttribute('aria-label'), resources.en.close);
+    assert.ok(page.modal.querySelector('p').textContent.includes('<img src=x onerror=alert(1)>'));
+    assert.equal(page.modal.querySelector('img'), null);
+});
+
+test('stored markup and unsafe links stay out of both storefront forms, including after a language change', async () => {
+    for (const floating of [false, true]) {
+        const label = '<b>Returns & exchanges</b>';
+        const page = storefront({ floating, label, settings: {
+            legalPageUrl: 'https://shop.example/" data-unexpected="yes',
+            privacyPageUrl: 'JaVaScRiPt:void(0)',
+            supportEmail: 'help@example.com"><img src="invalid">',
+        } });
+        await page.button.fire('click');
+        for (const language of ['en', 'de']) {
+            if (language === 'de') await page.modal.select.fire('change', { target: { value: language } });
+            assert.equal(page.button.textContent, label);
+            assert.equal(page.button.children.length, 0);
+            assert.equal(page.modal.querySelectorAll('a').length, 0);
+            assert.equal(page.modal.querySelector('img'), null);
+            assert.equal(page.modal.querySelectorAll('form').length, 1);
+            assert.equal(page.modal.form.querySelector('p').textContent, translations[language].withdrawalNotice.replace('{days}', '14'));
+        }
+        await page.modal.form.fire('submit');
+        assert.equal(page.requests.length, 3);
+        assert.equal(page.requests[1].url, '/apps/eu-withdrawal/settings');
+        assert.equal(JSON.parse(page.requests[2].options.body).locale, 'de');
+        assert.equal(page.modal.status.textContent, translations.de.success + ' REF-1');
+    }
+});
+
+test('invalid policy links are dropped independently without losing a valid sibling or leaving a separator', async () => {
+    for (const invalid of [
+        'javascript:void(0)', 'java\nscript:void(0)', 'data:text/html,invalid', 'vbscript:invalid',
+        'file:///private', 'blob:https://other.example/id', 'mailto:help@example.com', 'ftp://other.example',
+        'https://user@example.com/', 'https://', 'https:/other.example', 'https:///other.example',
+        'https://bad host/', '//other.example/path', '  JAVASCRIPT:void(0)', 'https://shop.example/\rpolicy',
+        '/\\other.example/path', '/pages/<tag>', '   ', null, 123, ['https://other.example'], {},
+    ]) {
+        for (const field of ['legalPageUrl', 'privacyPageUrl']) {
+            const page = storefront({ settings: { legalPageUrl: '/terms', privacyPageUrl: '/privacy', [field]: invalid } });
+            await page.button.fire('click');
+            const links = page.modal.querySelectorAll('a');
+            assert.equal(links.length, 1, `${field}: ${JSON.stringify(invalid)}`);
+            const key = field === 'legalPageUrl' ? 'privacy' : 'terms';
+            assert.equal(links[0].href, 'https://shop.example/' + key);
+            assert.equal(page.modal.querySelectorAll('p')[1].textContent, translations.en[key]);
+        }
+    }
+});
+
+test('support links accept a single address and reject markup, control characters, extra recipients and mail headers', async () => {
+    for (const supportEmail of [
+        'missing-at', 'a@@example.com', 'mailto:returns@example.com', 'a@example.com?bcc=b@example.com',
+        'a@example.com,b@example.com', 'a@example.com;b@example.com', 'a@example.com\r\nSubject: test',
+        'a%0D%0A@example.com', 'a@example.com?subject=test', 'Name <a@example.com>',
+        'a" data-test="@example.com', 'a@bad domain', 'a@.example.com', '', null, ['a@example.com'], {},
+    ]) {
+        const page = storefront({ settings: { supportEmail, legalPageUrl: '/terms' } });
+        await page.button.fire('click');
+        assert.deepEqual(page.modal.querySelectorAll('a').map((link) => link.href), ['https://shop.example/terms']);
+        assert.equal(page.modal.querySelectorAll('p').length, 3, 'notice, policy and submission status only');
+    }
+});
+
+test('merchant links, support alias, translations and native form attributes survive rendering and reopening', async () => {
+    const settings = {
+        legalPageUrl: '  /policies/terms-of-service?region=eu&lang=de#return  ',
+        privacyPageUrl: 'https://legal.example/Privacy%20Policy?q=A&B=2',
+        supportEmail: '  Returns+eu@merchant.example  ',
+        defaultLanguage: 'de', enabledLanguages: ['de', 'en'], withdrawalDays: 45,
+    };
+    const page = storefront({ settings });
+    await page.button.fire('click');
+    for (const language of ['de', 'en']) {
+        if (language === 'en') await page.modal.select.fire('change', { target: { value: language } });
+        const [terms, privacy, support] = page.modal.querySelectorAll('a');
+        const copy = translations[language];
+        assert.equal(terms.href, 'https://shop.example/policies/terms-of-service?region=eu&lang=de#return');
+        assert.equal(privacy.href, settings.privacyPageUrl);
+        for (const anchor of [terms, privacy]) {
+            assert.equal(anchor.target, '_blank');
+            assert.match(anchor.rel, /\bnoopener\b/);
+        }
+        assert.equal(page.modal.querySelectorAll('p')[1].textContent, `${copy.terms} · ${copy.privacy}`);
+        assert.equal(page.modal.querySelectorAll('p')[2].textContent, `${copy.contact}: Returns+eu@merchant.example`);
+        assert.equal(decodeURIComponent(support.href), 'mailto:Returns+eu@merchant.example');
+        assert.equal(support.textContent, settings.supportEmail.trim());
+        assert.equal(page.modal.select.children.find((option) => option.selected).value, language);
+        const form = page.modal.form;
+        assert.ok(form.fields.every((field) => field.required));
+        assert.equal(form.fields[0].autocomplete, 'name');
+        assert.equal(form.fields[1].type, 'email');
+        assert.equal(form.fields[2].autocomplete, 'off');
+        assert.equal(form.querySelector('textarea').name, 'reason');
+        assert.equal(form.querySelector('textarea').rows, 4);
+        assert.equal(form.querySelector('textarea').placeholder, copy.reason);
+        assert.equal(page.modal.close.type, 'button');
+        assert.match(form.style.cssText, /display:\s*grid/);
+    }
+    const form = page.modal.form;
+    await page.modal.fire('click');
+    assert.equal(page.modal.style.display, 'none');
+    await page.button.fire('click');
+    assert.equal(page.modal.form, form);
+    assert.equal(page.requests.length, 2, 'reopening rechecks availability without replacing an eligible form');
+    assert.equal(form.events.submit.length, 1);
+});
+
+test('policy URL parsing preserves ordinary relative, localized and external web links', async () => {
+    for (const [legalPageUrl, expected] of [
+        ['../pages/terms', 'https://shop.example/de/pages/terms'],
+        ['#legal', 'https://shop.example/de/products/item#legal'],
+        ['?page=policy', 'https://shop.example/de/products/item?page=policy'],
+        ['/fr/confidentialité', 'https://shop.example/fr/confidentialit%C3%A9'],
+        ['http://merchant.example/policy', 'http://merchant.example/policy'],
+        ['HTTPS://Merchant.Example:8443/a%20b', 'https://merchant.example:8443/a%20b'],
+    ]) {
+        const page = storefront({ settings: { legalPageUrl } });
+        await page.button.fire('click');
+        assert.equal(page.modal.querySelector('a').href, expected);
+    }
+});
+
+test('support aliases and international addresses are displayed literally with only one encoded recipient', async () => {
+    for (const address of ["o'brien+help@example.com", 'équipe@bücher.example', 'customer&care@example.eu']) {
+        const page = storefront({ settings: { supportEmail: address } });
+        await page.button.fire('click');
+        const [link] = page.modal.querySelectorAll('a');
+        assert.equal(link.textContent, address);
+        assert.equal(decodeURIComponent(link.href), 'mailto:' + address);
+        assert.doesNotMatch(link.href, /[?&#]/);
+    }
+});
+
+test('floating theme styles and modal controls are independent of settings content', async () => {
+    for (const position of ['bottom-left', 'bottom-right', 'bottom-center']) {
+        const page = storefront({
+            floating: true,
+            dataset: { position, bottomOffset: '45', sideOffset: '35', buttonBg: '#123456', buttonText: '#ffffee' },
+            settings: { enabledLanguages: ['fr', ['de'], 'unavailable'], supportEmail: '<div>invalid</div>' },
+        });
+        assert.equal(page.wrapper.style.bottom, '45px');
+        if (position === 'bottom-center') {
+            assert.equal(page.wrapper.style.left, '50%');
+            assert.equal(page.wrapper.style.transform, 'translateX(-50%)');
+        } else {
+            assert.equal(page.wrapper.style[position.split('-')[1]], '35px');
+        }
+        assert.equal(page.button.style.background, '#123456');
+        assert.equal(page.button.style.color, '#ffffee');
+        await page.button.fire('click');
+        assert.equal(page.modal.select, null);
+        assert.equal(page.modal.lang, 'fr');
+        assert.equal(page.modal.style.display, 'block');
+        assert.equal(page.modal.querySelector('a'), null);
+        await page.modal.close.fire('click');
+        assert.equal(page.modal.style.display, 'none');
+    }
+});
+
+test("both launchers keep localized withdrawal help available without collecting personal data", async () => {
+    for (const language of languages) {
+        for (const floating of [false, true]) {
+            const settings = {
+                withdrawalAvailable: false, defaultLanguage: language, enabledLanguages: languages,
+                supportEmail: "returns+eu@example.invalid", legalPageUrl: "/pages/withdrawals",
+                privacyPageUrl: "javascript:void(0)",
+            };
+            const page = storefront({ settings, floating });
+            await page.button.fire("click");
+            assert.equal(page.modal.style.display, "block");
+            assert.equal(page.modal.form, null);
+            assert.equal(page.modal.querySelector("input"), null);
+            assert.equal(page.modal.querySelector("textarea"), null);
+            assert.equal(page.modal.querySelector("p").textContent, translations[language].withdrawalUnavailable);
+            assert.deepEqual(page.modal.querySelectorAll("a").map(a => a.href), [
+                "https://shop.example/pages/withdrawals", "mailto:returns%2Beu@example.invalid",
+            ]);
+            await page.modal.select.fire("change", { target: { value: "de" } });
+            assert.equal(page.modal.form, null);
+            assert.equal(page.modal.querySelector("p").textContent, translations.de.withdrawalUnavailable);
+            assert.equal(page.requests.length, 1);
+            assert.equal(page.requests[0].options.cache, "no-store");
+            assert.equal(page.requests[0].options.body, undefined);
+            await page.modal.close.fire("click");
+            settings.withdrawalAvailable = true;
+            await page.button.fire("click");
+            assert.ok(page.modal.form);
+            assert.equal(page.requests.length, 2);
+        }
+    }
+});
+
+test("unverified, unavailable and malformed eligibility never show a form or an unsafe contact", async () => {
+    for (const withdrawalAvailable of [undefined, null, 1, "true", false, {}]) {
+        const page = storefront({ settings: {
+            withdrawalAvailable, supportEmail: "one@example.invalid?cc=two@example.invalid",
+            legalPageUrl: "javascript:void(0)", privacyPageUrl: "//example.invalid/",
+        } });
+        await page.button.fire("click");
+        assert.equal(page.modal.form, null);
+        assert.equal(page.modal.querySelector("a"), null);
+        assert.equal(page.modal.querySelector("p").textContent, translations.en.withdrawalUnavailable);
+    }
+    const offline = storefront({ failSettings: true });
+    await offline.button.fire("click");
+    assert.equal(offline.modal.form, null);
+    assert.equal(offline.modal.querySelector("p").textContent, translations.en.withdrawalUnavailable);
+});
+
+test("a closed form cannot be reopened after eligibility changes", async () => {
+    const settings = { withdrawalAvailable: true };
+    const page = storefront({ settings });
+    await page.button.fire("click");
+    assert.ok(page.modal.form);
+    await page.modal.close.fire("click");
+    settings.withdrawalAvailable = false;
+    await page.button.fire("click");
+    assert.equal(page.modal.form, null);
+    assert.equal(page.modal.querySelector("p").textContent, translations.en.withdrawalUnavailable);
+    assert.ok(page.requests.every(r => r.options.body === undefined));
+});
+
+test("an open form rechecks eligibility before reading any fields and never posts on a policy change", async () => {
+    const settings = { withdrawalAvailable: true, defaultLanguage: "de" };
+    const page = storefront({ settings });
+    await page.button.fire("click");
+    const form = page.modal.form;
+    Object.defineProperty(form, "values", { get() { assert.fail("Customer fields were read"); } });
+    settings.withdrawalAvailable = false;
+    await form.fire("submit");
+    assert.equal(page.modal.form, null);
+    assert.equal(page.modal.querySelector("p").textContent, translations.de.withdrawalUnavailable);
+    assert.equal(page.requests.length, 2);
+    assert.ok(page.requests.every(r => r.url.endsWith("/settings") && r.options.body === undefined));
+});
+
+test("a policy change during submission shows contact options without success, retry or echoed server text", async () => {
+    const page = storefront({ settings: { supportEmail: "help@example.invalid" } });
+    await page.button.fire("click");
+    page.respond({ ok: false, data: { code: "WITHDRAWAL_UNAVAILABLE", error: "private" } });
+    await page.modal.form.fire("submit");
+    assert.equal(page.modal.form, null);
+    assert.equal(page.modal.querySelector("p").textContent, translations.en.withdrawalUnavailable);
+    assert.equal(page.modal.querySelector("a").href, "mailto:help@example.invalid");
+    assert.equal(page.requests.filter(r => r.options.method === "POST").length, 1);
 });
 
 test('page and floating blocks coexist without sharing selected-language state', async () => {
@@ -253,7 +514,7 @@ test('page and floating blocks coexist without sharing selected-language state',
     const context = vm.createContext({
         document: { querySelectorAll: () => roots, createElement: (tag) => new Element(tag), body },
         console: { log() {}, error() {} },
-        fetch: async () => ({ json: async () => ({ defaultLanguage: 'fr', enabledLanguages: ['fr', 'de'] }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ withdrawalAvailable: true, defaultLanguage: 'fr', enabledLanguages: ['fr', 'de'] }) }),
     });
     vm.runInContext(asset, context);
     vm.runInContext(asset, context);

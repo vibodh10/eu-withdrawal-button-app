@@ -159,7 +159,7 @@ export function isAllowedSmtpPort(value) {
     return Number.isInteger(port) && SAFE_SMTP_PORT_SET.has(port);
 }
 
-function normalizeSmtpHost(value) {
+export function normalizeSmtpHost(value) {
     let host = String(value || "").trim().toLowerCase();
 
     if (host.startsWith("[") && host.endsWith("]")) {

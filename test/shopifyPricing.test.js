@@ -903,10 +903,9 @@ test("cutover migration excludes shops already uninstalled", async () => {
 
 test("verified GDPR shop deletion removes the entitlement record", async () => {
     const prisma = createPricingPrisma(baseShop());
-    const deleted = await deleteShopForGdpr({
-        database: prisma,
-        shopDomain: SHOP_DOMAIN,
-    });
+    const deleted = await prisma.$transaction(tx =>
+        deleteShopForGdpr({ tx, shop: prisma.current() })
+    );
 
     assert.equal(deleted, true);
     assert.equal(prisma.current(), null);

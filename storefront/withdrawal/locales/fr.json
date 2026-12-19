@@ -12,6 +12,7 @@
   "requiredName": "Veuillez saisir votre nom.",
   "requiredOrderNumber": "Veuillez saisir votre numéro de commande.",
   "connectionIssue": "Problème de connexion. Veuillez réessayer.",
+  "withdrawalUnavailable": "Aucune demande n’a été envoyée. Pour vous rétracter, utilisez l’autre moyen proposé par la boutique ou contactez directement le marchand aux coordonnées indiquées dans votre confirmation de commande.",
   "withdrawalNotice": "Les demandes de rétractation doivent généralement être envoyées dans un délai de {days} jours suivant la réception de votre commande.",
   "fallbackTerms": "Veuillez consulter le site du marchand pour connaître l’intégralité des conditions générales.",
   "terms": "Conditions",

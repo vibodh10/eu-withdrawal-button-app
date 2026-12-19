@@ -105,6 +105,11 @@ export async function persistCredentialPairForObservedState({
         },
         data: {
             ...nextAuthenticationState,
+            // Both managed exchange and the OAuth callback can restore access.
+            // Keep the original creation date for grandfathered billing history.
+            ...(observedShop.uninstalledAt
+                ? { installedAt: new Date(now) }
+                : { lastTokenRefreshAt: new Date(now) }),
             authVersion: {
                 increment: 1,
             },
@@ -130,6 +135,7 @@ export async function ensureManagedInstallation({
     prisma,
     shopDomain,
     idToken,
+    rejectedShop,
     exchangeToken = exchangeIdTokenForOfflineToken,
     refreshToken = refreshAndSaveOfflineToken,
     now = Date.now(),
@@ -138,7 +144,15 @@ export async function ensureManagedInstallation({
         where: { shopDomain },
     });
 
-    if (hasUsableExpiringOfflineCredentials(existing, now)) {
+    // A rapid reinstall can precede delivery of the prior uninstall. Only a
+    // verified merchant request whose cached pair was rejected may bypass it.
+    if (rejectedShop && (!existing || existing.uninstalledAt ||
+        existing.id !== rejectedShop.id || existing.shopDomain !== shopDomain ||
+        existing.authVersion !== rejectedShop.authVersion ||
+        existing.accessToken !== rejectedShop.accessToken)) {
+        throw new ShopifyAuthStateChangedError();
+    }
+    if (!rejectedShop && hasUsableExpiringOfflineCredentials(existing, now)) {
         return existing;
     }
 
@@ -159,9 +173,15 @@ export async function ensureManagedInstallation({
                 throw error;
             }
             // A current merchant ID token can recover an unusable refresh pair.
-            existing = await prisma.shop.findUnique({
+            const current = await prisma.shop.findUnique({
                 where: { shopDomain },
             });
+            if (!current || current.id !== existing.id || current.uninstalledAt ||
+                current.authVersion !== getShopAuthVersion(existing) + 1 ||
+                current.tokenStatus !== "REAUTH_REQUIRED") {
+                throw new ShopifyAuthStateChangedError();
+            }
+            existing = current;
         }
     }
 
@@ -182,8 +202,23 @@ export async function ensureManagedInstallation({
 export async function markShopUninstalled({
     prisma,
     shopDomain,
+    shopifyShopId,
+    observedShop,
     uninstalledAt = new Date(),
 }) {
+    const observed = observedShop !== undefined ? observedShop : await prisma.shop.findUnique({
+        where: { shopDomain },
+        select: {
+            id: true, shopifyShopId: true, authVersion: true, installedAt: true,
+            uninstalledAt: true, lastTokenRefreshAt: true, billingSyncedAt: true,
+        },
+    });
+    if (observed?.shopifyShopId && shopifyShopId && observed.shopifyShopId !== shopifyShopId) {
+        throw new ShopifyAuthStateChangedError();
+    }
+    if (observed && ((observed.uninstalledAt && observed.uninstalledAt >= uninstalledAt) ||
+        hasNewerInstallation(observed, uninstalledAt))) return false;
+
     const uninstallState = {
         uninstalledAt,
         accessToken: null,
@@ -200,18 +235,40 @@ export async function markShopUninstalled({
         currentSubscriptionStatus: null,
     };
 
-    return prisma.shop.upsert({
-        where: { shopDomain },
-        update: {
-            ...uninstallState,
-            authVersion: {
-                increment: 1,
+    if (!observed) {
+        // Fence an in-flight first install. A concurrent create must conflict,
+        // never turn this into an unconditional update of the new installation.
+        await prisma.shop.create({
+            data: {
+                shopDomain, shopifyShopId, installedAt: uninstalledAt,
+                ...uninstallState,
+                authVersion: 1,
             },
+        });
+        return true;
+    }
+
+    const result = await prisma.shop.updateMany({
+        where: {
+            id: observed.id, shopDomain,
+            authVersion: getShopAuthVersion(observed),
+            uninstalledAt: observed.uninstalledAt,
         },
-        create: {
-            shopDomain,
+        data: {
             ...uninstallState,
-            authVersion: 1,
+            authVersion: { increment: 1 },
         },
     });
+    if (result.count !== 1) throw new ShopifyAuthStateChangedError();
+    return true;
+}
+
+export function hasNewerInstallation(shop, uninstalledAt) {
+    if (!shop) return false;
+    // A tombstone created before the first login has no real installation
+    // timestamp. Its database default can be later than the Shopify event.
+    const installedAt = shop.uninstalledAt && shop.installedAt >= shop.uninstalledAt
+        ? null : shop.installedAt;
+    return [installedAt, shop.lastTokenRefreshAt, shop.billingSyncedAt]
+        .some(at => at && at >= uninstalledAt);
 }

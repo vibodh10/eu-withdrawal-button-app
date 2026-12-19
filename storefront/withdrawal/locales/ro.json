@@ -12,6 +12,7 @@
   "requiredName": "Introduceți numele.",
   "requiredOrderNumber": "Introduceți numărul comenzii.",
   "connectionIssue": "Problemă de conexiune. Încercați din nou.",
+  "withdrawalUnavailable": "Nu s-a trimis nicio cerere. Pentru a vă retrage, folosiți cealaltă opțiune a magazinului sau contactați direct comerciantul folosind datele din confirmarea comenzii.",
   "withdrawalNotice": "Cererile de retragere trebuie, de regulă, transmise în termen de {days} zile de la primirea comenzii.",
   "fallbackTerms": "Consultați site-ul comerciantului pentru termenii și condițiile complete.",
   "terms": "Termeni",

@@ -1,3 +1,4 @@
+import { report } from "../diagnostics.js";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -58,7 +59,7 @@ export default function AdminLanguageSelector({
 
             await onSaved?.();
         } catch (err) {
-            console.error("Language update failed:", err);
+            report.language();
             setError(t("appLanguage.saveError"));
         } finally {
             setSaving(false);

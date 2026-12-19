@@ -1,3 +1,5 @@
+import { dpaState } from "../lib/dpa.js";
+import { log } from "../lib/diagnostics.js";
 import express from "express";
 import { nanoid } from "nanoid";
 
@@ -27,6 +29,10 @@ import {
 export const proxyRouter = express.Router();
 
 proxyRouter.use(verifyAppProxy);
+proxyRouter.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+});
 
 function normalizeEmail(value) {
     return String(value || "")
@@ -52,8 +58,38 @@ function orderVerificationFailed(res) {
     });
 }
 
+function withdrawalUnavailable(res) {
+    return res.status(403).json({
+        code: "WITHDRAWAL_UNAVAILABLE",
+        error: "This form is unavailable. Contact the merchant directly to withdraw.",
+    });
+}
+
+// A signed proxy URL identifies the shop. It conveys no acceptance. Do this
+// small indexed read before parsing, normalizing or hashing any customer data.
+async function checkSubmissionDpa(req, res, next) {
+    try {
+        const shop = await prisma.shop.findUnique({
+            where: { shopDomain: req.shopDomain },
+            select: { id: true, uninstalledAt: true, dpaAcceptedAt: true },
+        });
+        if (!shop || shop.uninstalledAt) {
+            return res.status(404).json({ error: "Shop is not installed." });
+        }
+        if (!dpaState(shop).current) return withdrawalUnavailable(res);
+        req.submissionShopId = shop.id;
+        return next();
+    } catch (error) {
+        log.submissionFailed(error);
+        return res.status(503).json({ error: "Temporary server issue. Please try again in a few minutes." });
+    }
+}
+
 proxyRouter.post(
     "/withdrawal-request",
+    checkSubmissionDpa,
+    express.json({ limit: "2mb" }),
+    express.urlencoded({ extended: true }),
     async (req, res) => {
         let submissionLeaseId = null;
         try {
@@ -108,7 +144,7 @@ proxyRouter.post(
 
             try {
                 // This durable reservation is intentionally before token
-                // refresh, shop/duplicate lookup, Shopify GraphQL, and writes.
+                // refresh, full shop and duplicate lookup, Shopify GraphQL, and writes.
                 // Replays consume budget too; idempotency is not a substitute
                 // for abuse control.
                 submissionLeaseId =
@@ -152,6 +188,11 @@ proxyRouter.post(
                 });
             }
 
+            // Recheck the current record after body parsing and reservation.
+            if (shop.id !== req.submissionShopId || !dpaState(shop).current) {
+                return withdrawalUnavailable(res);
+            }
+
             if (!hasAppEntitlement(shop)) {
                 return res.status(402).json({
                     error: "The merchant must activate a paid app plan.",
@@ -182,10 +223,7 @@ proxyRouter.post(
                 });
             }
 
-            console.log("Withdrawal submission", {
-                shopId: shop.id,
-                shopDomain: shop.shopDomain,
-            });
+            log.submission();
 
             let order;
             let verifiedOrderEmail;
@@ -331,13 +369,7 @@ proxyRouter.post(
                         ? "EXPIRED"
                         : "VERIFIED";
             } catch (error) {
-                console.error(
-                    "Shopify order verification failed:",
-                    {
-                        shopDomain: shop.shopDomain,
-                        message: error?.message,
-                    }
-                );
+                log.orderFailed(error);
 
                 return res.status(503).json({
                     error:
@@ -467,15 +499,7 @@ proxyRouter.post(
                 // The withdrawal is already durably recorded. Delivery state
                 // is persisted by the guarded email path; never roll back the
                 // withdrawal because a confirmation could not be sent.
-                console.error(
-                    "Withdrawal confirmation delivery failed:",
-                    {
-                        shopDomain: shop.shopDomain,
-                        withdrawalRequestId: requestRecord.id,
-                        code: error?.code,
-                        message: error?.message,
-                    }
-                );
+                log.confirmationFailed(error);
             }
 
             return res.status(201).json({
@@ -487,17 +511,12 @@ proxyRouter.post(
                     "Your withdrawal request has been verified and recorded. The merchant will review the request and contact you if necessary.",
             });
         } catch (error) {
-            console.error(
-                "Withdrawal request failed:",
-                {
-                    message: error?.message,
-                }
-            );
+            log.submissionFailed(error);
 
             const isDatabaseError =
                 error?.name ===
                 "PrismaClientInitializationError" ||
-                error?.message?.includes(
+                typeof error?.message === "string" && error.message.includes(
                     "Can't reach database server"
                 );
 
@@ -515,10 +534,7 @@ proxyRouter.post(
                 try {
                     await abuseProtection.release(submissionLeaseId);
                 } catch (error) {
-                    console.error(
-                        "Withdrawal concurrency lease release failed:",
-                        { message: error?.message }
-                    );
+                    log.submissionReleaseFailed(error);
                 }
             }
         }
@@ -549,11 +565,12 @@ proxyRouter.get(
                     poweredByText:
                         "Powered by GL6",
 
-                    emailConfirmationsEnabled:
-                        false,
+                    withdrawalAvailable: false,
+                    emailConfirmationsEnabled: false,
                 });
             }
 
+            const withdrawalAvailable = dpaState(shop).current;
             const isPro =
                 hasPaidEntitlement(shop);
 
@@ -649,16 +666,11 @@ proxyRouter.get(
 
                 // Verified submissions trigger the server-controlled
                 // confirmation email flow.
-                emailConfirmationsEnabled:
-                    true,
+                withdrawalAvailable,
+                emailConfirmationsEnabled: withdrawalAvailable,
             });
         } catch (error) {
-            console.error(
-                "Proxy settings error:",
-                {
-                    message: error?.message,
-                }
-            );
+            log.proxySettingsFailed(error);
 
             return res.status(500).json({
                 error:
@@ -672,8 +684,8 @@ proxyRouter.get(
                 poweredByText:
                     "Powered by GL6",
 
-                emailConfirmationsEnabled:
-                    false,
+                withdrawalAvailable: false,
+                emailConfirmationsEnabled: false,
             });
         }
     }

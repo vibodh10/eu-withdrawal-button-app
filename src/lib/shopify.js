@@ -1,7 +1,8 @@
 import '@shopify/shopify-api/adapters/node';
 
 import crypto from 'crypto';
-import {shopifyApi} from "@shopify/shopify-api";
+import { log } from "./diagnostics.js";
+import {LogSeverity, shopifyApi} from "@shopify/shopify-api";
 import {SQLiteSessionStorage} from "@shopify/shopify-app-session-storage-sqlite";
 import {getValidOfflineToken} from "./offlineTokens.js";
 
@@ -123,6 +124,8 @@ export function verifyWebhookHmac(rawBody, hmacHeader) {
   return crypto.timingSafeEqual(received, generated);
 }
 
+export class ShopifyAdminUnauthorizedError extends Error {}
+
 export async function shopifyAdminGraphql(shopOrDomain, accessTokenOrQuery, queryOrVariables = {}, maybeVariables = {}) {
   let shopDomain;
   let accessToken;
@@ -159,6 +162,9 @@ export async function shopifyAdminGraphql(shopOrDomain, accessTokenOrQuery, quer
     body: JSON.stringify({ query, variables }),
   });
 
+  if (response.status === 401) {
+    throw new ShopifyAdminUnauthorizedError("Shopify Admin API rejected the access token");
+  }
   if (!response.ok) {
     throw new Error(`Shopify GraphQL request failed with ${response.status}`);
   }
@@ -166,7 +172,7 @@ export async function shopifyAdminGraphql(shopOrDomain, accessTokenOrQuery, quer
   const json = await response.json();
 
   if (json.errors?.length) {
-    throw new Error(json.errors.map((item) => item.message).join(", "));
+    throw new Error("Shopify Admin GraphQL operation failed");
   }
 
   return json.data;
@@ -285,7 +291,7 @@ export async function shopifyPartnerGraphql(
 
   const json = await response.json();
   if (json.errors?.length) {
-    throw new Error(json.errors.map((error) => error.message).join(", "));
+    throw new Error("Shopify Partner GraphQL operation failed");
   }
   return json.data;
 }
@@ -427,6 +433,7 @@ export async function syncManagedPricingForShop(
     {
       partnerQuery = shopifyPartnerGraphql,
       adminQuery = shopifyAdminGraphql,
+      recoverRejectedToken,
       now = new Date(),
       partnerAppId = process.env.SHOPIFY_PARTNER_APP_ID,
       maxAttempts = 3,
@@ -451,10 +458,16 @@ export async function syncManagedPricingForShop(
       throw new Error("Cannot verify Shopify billing identity without an installed shop token");
     }
 
-    const localIdentityData = await adminQuery(
-        observedShop,
-        SHOP_IDENTITY_QUERY
-    );
+    let localIdentityData;
+    try {
+      localIdentityData = await adminQuery(observedShop, SHOP_IDENTITY_QUERY);
+    } catch (error) {
+      if (!(error instanceof ShopifyAdminUnauthorizedError) ||
+          !recoverRejectedToken || attempt === attemptLimit) throw error;
+      observedShop = await recoverRejectedToken(observedShop);
+      recoverRejectedToken = null;
+      continue;
+    }
     const expectedIdentity = validatedLocalBillingIdentity(
         observedShop,
         localIdentityData,
@@ -583,6 +596,14 @@ export const shopify = shopifyApi({
   apiVersion: SHOPIFY_ADMIN_API_VERSION,
   isEmbeddedApp: true,
 
-  // 🔥 THIS IS CRITICAL
+  // SDK messages may contain shop details, redirect URLs and HTTP context.
+  logger: {
+    httpRequests: false,
+    level: LogSeverity.Warning,
+    log(severity) {
+      if (severity === LogSeverity.Error) log.sdkError();
+      else if (severity === LogSeverity.Warning) log.sdkWarning();
+    },
+  },
   sessionStorage: new SQLiteSessionStorage('./sessions.sqlite'),
 });

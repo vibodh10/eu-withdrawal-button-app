@@ -1,10 +1,13 @@
+import { smtpMessage, SMTP_DELIVERY_ERROR } from "../../shared/smtpMessages.js";
+import { log } from "./diagnostics.js";
 import nodemailer from "nodemailer";
 import { Resend } from "resend";
 
-import { decryptSecret } from "./encryption.js";
+import { checkServerIdentity } from "node:tls";
+import { prisma } from "./db.js";
+import { readSmtpPassword, smtpSnapshot, validateSmtpConnection } from "./smtpSettings.js";
 import { sendEmail as sendGl6Email } from "./email.js";
 import {
-    isAllowedSmtpPort,
     resolvePublicSmtpDestination,
     SmtpSecurityError,
 } from "./smtpSecurity.js";
@@ -27,59 +30,48 @@ async function buildMerchantTransport(
     {
         lookup,
         transportFactory = nodemailer.createTransport,
-        passwordResolver = decryptSecret,
+        passwordResolver = readSmtpPassword,
     } = {}
 ) {
-    if (
-        !shop.smtpHost ||
-        !shop.smtpPort ||
-        !shop.smtpUsername ||
-        !shop.smtpPasswordEncrypted
-    ) {
-        throw new Error("SMTP settings are incomplete");
-    }
-
-    const port = Number(shop.smtpPort);
-
-    if (!isAllowedSmtpPort(port)) {
-        throw new SmtpSecurityError(
-            "SMTP_PORT_REJECTED",
-            "SMTP port is not allowed."
-        );
-    }
+    // Use the same immutable connection identity across async DNS, password
+    // authentication and certificate checks, including for literal IP hosts.
+    const connection = Object.freeze({
+        id: shop.id, smtpHost: shop.smtpHost, smtpPort: shop.smtpPort,
+        smtpSecure: shop.smtpSecure, smtpUsername: shop.smtpUsername,
+        smtpPasswordEncrypted: shop.smtpPasswordEncrypted,
+    });
+    const host = validateSmtpConnection(connection);
 
     const destination =
         await resolvePublicSmtpDestination(
-            shop.smtpHost,
+            host,
             lookup ? { lookup } : undefined
         );
 
     const transportOptions = {
         host: destination.address,
-        port,
-        secure: Boolean(shop.smtpSecure),
-
-        auth: {
-            user: shop.smtpUsername,
-            pass: passwordResolver(
-                shop.smtpPasswordEncrypted
-            ),
+        port: Number(connection.smtpPort),
+        secure: connection.smtpSecure,
+        requireTLS: !connection.smtpSecure,
+        ignoreTLS: false,
+        opportunisticTLS: false,
+        forceAuth: true,
+        tls: {
+            ...(destination.servername ? { servername: destination.servername } : {}),
+            minVersion: "TLSv1.2",
+            rejectUnauthorized: true,
+            checkServerIdentity: (_name, cert) => checkServerIdentity(host, cert),
         },
 
-        requireTLS:
-            !shop.smtpSecure &&
-            port === 587,
+        auth: {
+            user: connection.smtpUsername,
+            pass: passwordResolver(connection),
+        },
 
         connectionTimeout: 5_000,
         greetingTimeout: 5_000,
         socketTimeout: 10_000,
     };
-
-    if (destination.servername) {
-        transportOptions.tls = {
-            servername: destination.servername,
-        };
-    }
 
     return transportFactory(transportOptions);
 }
@@ -132,6 +124,7 @@ export async function sendCustomerConfirmation({
                                                }, {
                                                    resendClient = resend,
                                                    smtpTransportOptions,
+                                                   database = prisma,
                                                    protection = abuseProtection,
                                                    gl6Sender = sendGl6Email,
                                                } = {}) {
@@ -183,7 +176,6 @@ export async function sendCustomerConfirmation({
                             );
                         if (error) {
                             throw new Error(
-                                error.message ||
                                 "Verified-domain email failed"
                             );
                         }
@@ -200,21 +192,14 @@ export async function sendCustomerConfirmation({
                 throw error;
             }
 
-            console.error(
-                "Verified Resend-domain delivery failed:",
-                {
-                    shop: shop.shopDomain,
-                    message: error.message,
-                }
-            );
+            log.domainDeliveryFailed(error);
         }
     }
 
     if (
         paidEntitlement &&
         shop.emailDeliveryMethod === "SMTP" &&
-        shop.smtpEnabled &&
-        shop.smtpVerifiedAt
+        shop.smtpEnabled
     ) {
         try {
             const fromEmail =
@@ -233,22 +218,24 @@ export async function sendCustomerConfirmation({
                 protection,
                 deliveryOperation: async () => {
                     assertEmailDeliveryEnabled();
+                    if (!shop.smtpVerifiedAt) {
+                        throw new SmtpSecurityError("SMTP_NOT_VERIFIED", "Save and test the SMTP connection first.");
+                    }
                     const transporter =
                         await buildMerchantTransport(
                             shop,
                             smtpTransportOptions
                         );
-                    return guardedEmailDelivery(
-                        () => transporter.sendMail({
-                            from:
-                                `"${fromName}" <${fromEmail}>`,
-                            to,
-                            subject,
-                            html,
-                            replyTo:
-                            merchantReplyTo,
-                        })
-                    );
+                    try {
+                        return await guardedEmailDelivery(
+                            () => transporter.sendMail({
+                                from: `"${fromName}" <${fromEmail}>`,
+                                to, subject, html, replyTo: merchantReplyTo,
+                            })
+                        );
+                    } finally {
+                        transporter.close?.();
+                    }
                 },
             });
         } catch (error) {
@@ -259,13 +246,28 @@ export async function sendCustomerConfirmation({
                 throw error;
             }
 
-            console.error(
-                "Merchant SMTP delivery failed:",
-                {
-                    shop: shop.shopDomain,
-                    message: error.message,
+            // Show authentication and TLS failures in Settings without saving
+            // server replies. A stale attempt must not affect a newer setup.
+            if (shop.smtpVerifiedAt && (error instanceof SmtpSecurityError ||
+                ["EAUTH", "ETLS", "ESOCKET"].includes(error.code))) {
+                try {
+                    await database.shop.updateMany({
+                        where: { ...smtpSnapshot(shop), emailDeliveryMethod: "SMTP" },
+                        data: {
+                            smtpLastError: error instanceof SmtpSecurityError
+                                ? smtpMessage(error.message) : SMTP_DELIVERY_ERROR,
+                            // A socket error can be temporary. The next attempt
+                            // still requires a fully authenticated TLS channel.
+                            ...(error.code === "ESOCKET" ? {} : { smtpVerifiedAt: null }),
+                        },
+                    });
+                } catch (statusError) {
+                    log.smtpStatusFailed(statusError);
                 }
-            );
+            }
+            // No alternate provider or raw SMTP replies on a failed attempt.
+            if (error instanceof SmtpSecurityError) throw error;
+            throw new SmtpSecurityError("SMTP_DELIVERY_FAILED", SMTP_DELIVERY_ERROR);
         }
     }
 

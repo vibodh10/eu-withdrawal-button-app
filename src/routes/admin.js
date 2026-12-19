@@ -1,3 +1,6 @@
+import { dpaState, sendDpaRequired } from "../lib/dpa.js";
+import { smtpMessage } from "../../shared/smtpMessages.js";
+import { handled, log } from "../lib/diagnostics.js";
 import { EU_LANGUAGE_CODES } from "../../shared/euLanguages.js";
 import express from 'express';
 import { prisma } from '../lib/db.js';
@@ -11,7 +14,7 @@ import {
 } from '../lib/entitlements.js';
 import {exchangeOfflineToken, getValidOfflineToken} from "../lib/offlineTokens.js";
 import {buildConfirmationEmail} from "../lib/email.js";
-import { encryptSecret } from "../lib/encryption.js";
+import { needsSmtpPassword, smtpSettingsPatch, smtpSnapshot } from "../lib/smtpSettings.js";
 import { verifyMerchantSmtp } from "../lib/merchantEmail.js";
 import { Resend } from "resend";
 import {
@@ -19,7 +22,7 @@ import {
 } from "../lib/dataAccessAudit.js";
 import { isShopBlocked } from "../lib/blockedShops.js";
 import {
-    isAllowedSmtpPort,
+    SmtpSecurityError,
     smtpVerificationLimiter,
     SmtpVerificationLimitError,
 } from "../lib/smtpSecurity.js";
@@ -31,6 +34,7 @@ const resend =
     );
 
 function publicSmtpSettings(shop) {
+  const requiresPassword = needsSmtpPassword(shop);
   return {
     smtpEnabled: Boolean(shop.smtpEnabled),
     smtpHost: shop.smtpHost || "",
@@ -41,24 +45,23 @@ function publicSmtpSettings(shop) {
     smtpFromEmail: shop.smtpFromEmail || "",
 
     // Never return the encrypted password.
-    smtpHasPassword: Boolean(
-        shop.smtpPasswordEncrypted
-    ),
+    smtpHasPassword: Boolean(shop.smtpPasswordEncrypted),
+    smtpRequiresPassword: requiresPassword,
 
     smtpVerifiedAt:
-        shop.smtpVerifiedAt || null,
+        requiresPassword ? null : shop.smtpVerifiedAt || null,
 
     smtpLastError:
-        shop.smtpLastError || null,
+        shop.smtpLastError ? smtpMessage(shop.smtpLastError) : null,
 
-      merchantNotification:
-          shop.merchantNotification || null,
+    merchantNotification:
+        shop.merchantNotification || null,
 
-      currentPlanHandle:
-          shop.currentPlanHandle || null,
+    currentPlanHandle:
+        shop.currentPlanHandle || null,
 
-      currentSubscriptionStatus:
-          shop.currentSubscriptionStatus || null,
+    currentSubscriptionStatus:
+        shop.currentSubscriptionStatus || null,
   };
 }
 
@@ -97,8 +100,7 @@ function publicResendDomainSettings(shop) {
         null,
 
     resendDomainLastError:
-        shop.resendDomainLastError ||
-        null,
+        shop.resendDomainLastError ? "Verification could not be started." : null,
   };
 }
 
@@ -131,22 +133,39 @@ function normalizeEmail(value) {
 }
 
 // ✅ ONE AUTH LAYER
+const adminBody = [express.json({ limit: "2mb" }), express.urlencoded({ extended: true })];
 adminRouter.use(verifyRequest);
+adminRouter.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+});
 
-adminRouter.get("/me", async (req, res) => {
+function onboardingView(shop, state) {
+    return {
+        shop: {
+            adminLocale: shop.adminLocale || "en",
+            dpaAcceptedAt: null,
+            dpaStatus: state.status,
+            dpaRequiredFrom: state.requiredFrom,
+        },
+    };
+}
+
+adminRouter.get("/me", handled(async (req, res) => {
+    // An unaccepted installation can onboard even if pricing is unavailable.
+    // Do not expose settings or customer data in this response.
+    const state = dpaState(req.shop);
+    if (!state.current) return res.json(onboardingView(req.shop, state));
     let shop;
 
     try {
         const result = await syncManagedPricingForShop(
-            prisma,
-            req.shop
+            prisma, req.shop,
+            { recoverRejectedToken: req.recoverRejectedShopToken }
         );
         shop = result.shop;
     } catch (error) {
-        console.error(
-            "Partner API billing reconciliation failed:",
-            error.message
-        );
+        log.reconcileFailed(error);
 
         // Keep a merchant online during a transient Partner API failure only
         // while the locally cached entitlement is still valid and fresh.
@@ -159,6 +178,8 @@ adminRouter.get("/me", async (req, res) => {
         }
     }
 
+    const refreshed = dpaState(shop);
+    if (!refreshed.current) return res.json(onboardingView(shop, refreshed));
     return res.json({
         shop: {
             ...publicShopView(shop),
@@ -177,15 +198,92 @@ adminRouter.get("/me", async (req, res) => {
                 ),
         },
     });
+}));
+
+adminRouter.post("/dpa/accept", ...adminBody, async (req, res) => {
+    try {
+        const shop = req.shop;
+        const adminLocale = req.body?.adminLocale;
+
+        if (!EU_LANGUAGE_CODES.includes(adminLocale)) {
+            return res.status(400).json({
+                error: "Please select a supported language.",
+            });
+        }
+
+        if (req.body?.accepted !== true) {
+            return res.status(400).json({ error: "Explicit agreement is required." });
+        }
+
+        const now = new Date();
+        const state = dpaState(shop, now.getTime());
+        // A page open across a policy change must show the agreement again.
+        if (req.body.dpaRequiredFrom !== state.requiredFrom) {
+            return sendDpaRequired(res);
+        }
+
+        const updated = await prisma.shop.update({
+            where: {
+                id: shop.id, shopDomain: shop.shopDomain, uninstalledAt: null,
+                authVersion: shop.authVersion, dpaAcceptedAt: shop.dpaAcceptedAt,
+            },
+            data: {
+                adminLocale,
+                // Preserve the exact timestamp on retries and repeat clicks.
+                ...(!state.current && { dpaAcceptedAt: now }),
+            },
+            select: { adminLocale: true },
+        });
+
+        return res.json({
+            success: true,
+            adminLocale: updated.adminLocale,
+        });
+    } catch (error) {
+        // Lost an acceptance race or the installation changed. Reload /me
+        // under a fresh session instead of overwriting newer shop state.
+        if (error?.code === "P2025") return sendDpaRequired(res);
+        log.dpaFailed(error);
+
+        return res.status(500).json({
+            error: "Could not complete setup.",
+        });
+    }
 });
 
-adminRouter.use((req, res, next) => {
-    if (
-        req.path === "/dpa/accept" ||
-        req.path === "/admin-locale"
-    ) {
-        return next();
+adminRouter.patch("/admin-locale", ...adminBody, async (req, res) => {
+    try {
+        const adminLocale = req.body?.adminLocale;
+
+        if (!EU_LANGUAGE_CODES.includes(adminLocale)) {
+            return res.status(400).json({
+                error: "Unsupported admin language.",
+            });
+        }
+
+        const updated = await prisma.shop.update({
+            where: { id: req.shop.id },
+            data: { adminLocale },
+            select: { adminLocale: true },
+        });
+
+        return res.json({
+            success: true,
+            adminLocale: updated.adminLocale,
+        });
+    } catch (error) {
+        log.languageFailed(error);
+
+        return res.status(500).json({
+            error: "Could not update the app language.",
+        });
     }
+});
+
+// Only the authenticated boot, language and explicit acceptance routes above
+// are available during onboarding. All other admin actions require both gates.
+adminRouter.use((req, res, next) => {
+    if (!dpaState(req.shop).current) return sendDpaRequired(res);
     if (hasAppEntitlement(req.shop)) return next();
 
     return res.status(402).json({
@@ -193,6 +291,7 @@ adminRouter.use((req, res, next) => {
         code: "PAYMENT_REQUIRED",
     });
 });
+adminRouter.use(...adminBody);
 
 adminRouter.get(
     "/requests",
@@ -239,10 +338,7 @@ adminRouter.get(
                 requests,
             });
         } catch (error) {
-            console.error(
-                "Load withdrawal requests failed:",
-                error?.message
-            );
+            log.requestsFailed(error);
 
             return res.status(500).json({
                 error:
@@ -330,10 +426,7 @@ adminRouter.get("/setup/status", async (req, res) => {
             },
         });
     } catch (error) {
-        console.error(
-            "Load setup status failed:",
-            error?.message
-        );
+        log.setupFailed(error);
 
         return res.status(500).json({
             error: "Could not load setup status.",
@@ -341,7 +434,7 @@ adminRouter.get("/setup/status", async (req, res) => {
     }
 });
 
-adminRouter.get('/analytics/summary', async (req, res) => {
+adminRouter.get('/analytics/summary', handled(async (req, res) => {
   const shop = req.shop;
 
   const rows = await prisma.withdrawalRequest.findMany({
@@ -357,7 +450,7 @@ adminRouter.get('/analytics/summary', async (req, res) => {
   }, { total: 0, received: 0, confirmed: 0, reviewed: 0, approved: 0, rejected: 0 });
 
   res.json({ summary });
-});
+}));
 
 adminRouter.patch(
     "/requests/:id",
@@ -398,6 +491,7 @@ adminRouter.patch(
                                         id: req.params.id,
                                         shopId: shop.id,
                                     },
+                                    select: { id: true, status: true, resolvedAt: true },
                                 });
 
                         if (!record) {
@@ -414,7 +508,9 @@ adminRouter.patch(
                                 .update({
                                     where: {
                                         id: record.id,
+                                        shopId: shop.id,
                                     },
+                                    select: { id: true },
                                     data: {
                                         status: newStatus,
 
@@ -448,14 +544,10 @@ adminRouter.patch(
                 });
             }
 
-            return res.json({
-                request: updated,
-            });
+            // The client already has the row and applies the submitted status.
+            return res.status(204).end();
         } catch (error) {
-            console.error(
-                "Update withdrawal request failed:",
-                error?.message
-            );
+            log.updateFailed(error);
 
             return res.status(500).json({
                 error:
@@ -524,10 +616,7 @@ adminRouter.get(
                 .status(200)
                 .send(csv);
         } catch (error) {
-            console.error(
-                "Export withdrawal requests failed:",
-                error?.message
-            );
+            log.exportFailed(error);
 
             return res.status(500).json({
                 error:
@@ -675,11 +764,9 @@ adminRouter.patch("/settings", async (req, res) => {
       legalPageUrl: req.body.legalPageUrl,
       privacyPageUrl: req.body.privacyPageUrl,
       supportEmail: req.body.supportEmail,
-      emailDeliveryMethod:
-          shopIsPro &&
-          ["GL6", "SMTP", "RESEND_DOMAIN"].includes(
-              req.body.emailDeliveryMethod
-          )
+      emailDeliveryMethod: shopIsPro && req.body.emailDeliveryMethod === undefined
+          ? undefined
+          : shopIsPro && ["GL6", "SMTP", "RESEND_DOMAIN"].includes(req.body.emailDeliveryMethod)
               ? req.body.emailDeliveryMethod
               : "GL6",
     };
@@ -715,78 +802,8 @@ adminRouter.patch("/settings", async (req, res) => {
       }
     }
 
-
-    if (shopIsPro) {
-      const smtpFieldsSubmitted = [
-        "smtpEnabled",
-        "smtpHost",
-        "smtpPort",
-        "smtpSecure",
-        "smtpUsername",
-        "smtpPassword",
-        "smtpFromName",
-        "smtpFromEmail",
-      ].some((key) => Object.hasOwn(req.body, key));
-
-      if (smtpFieldsSubmitted) {
-        const enabled = Boolean(req.body.smtpEnabled);
-        const host = String(req.body.smtpHost || "").trim();
-        const username = String(req.body.smtpUsername || "").trim();
-        const fromName = String(req.body.smtpFromName || "").trim();
-        const fromEmail = String(req.body.smtpFromEmail || "").trim();
-        const password = typeof req.body.smtpPassword === "string"
-            ? req.body.smtpPassword
-            : "";
-        const port = Number.parseInt(req.body.smtpPort, 10);
-        const secure = Boolean(req.body.smtpSecure);
-
-        if (enabled) {
-          if (!host) {
-            return res.status(400).json({ error: "SMTP host is required." });
-          }
-          if (!isAllowedSmtpPort(port)) {
-            return res.status(400).json({
-              error: "SMTP verification is limited to ports 465 and 587.",
-            });
-          }
-          if (!username) {
-            return res.status(400).json({ error: "SMTP username is required." });
-          }
-          if (!fromEmail) {
-            return res.status(400).json({ error: "From email is required." });
-          }
-          if (!password && !shop.smtpPasswordEncrypted) {
-            return res.status(400).json({ error: "SMTP password is required." });
-          }
-        }
-
-        const smtpConfigurationChanged =
-            enabled !== Boolean(shop.smtpEnabled) ||
-            host !== String(shop.smtpHost || "") ||
-            (Number.isInteger(port) ? port : null) !== (shop.smtpPort ?? null) ||
-            secure !== Boolean(shop.smtpSecure) ||
-            username !== String(shop.smtpUsername || "") ||
-            fromName !== String(shop.smtpFromName || "") ||
-            fromEmail !== String(shop.smtpFromEmail || "") ||
-            Boolean(password);
-
-        Object.assign(patch, {
-          smtpEnabled: enabled,
-          smtpHost: host || null,
-          smtpPort: Number.isInteger(port) ? port : null,
-          smtpSecure: secure,
-          smtpUsername: username || null,
-          smtpFromName: fromName || null,
-          smtpFromEmail: fromEmail || null,
-          ...(smtpConfigurationChanged
-              ? { smtpVerifiedAt: null, smtpLastError: null }
-              : {}),
-          ...(password
-              ? { smtpPasswordEncrypted: encryptSecret(password) }
-              : {}),
-        });
-      }
-    }
+    const smtpPatch = shopIsPro ? smtpSettingsPatch(shop, req.body) : {};
+    Object.assign(patch, smtpPatch);
 
     const cleaned = Object.fromEntries(
         Object.entries(patch).filter(
@@ -795,9 +812,7 @@ adminRouter.patch("/settings", async (req, res) => {
     );
 
     const updated = await prisma.shop.update({
-      where: {
-        id: shop.id,
-      },
+      where: Object.keys(smtpPatch).length ? smtpSnapshot(shop) : { id: shop.id },
       data: cleaned,
     });
 
@@ -809,11 +824,7 @@ adminRouter.patch("/settings", async (req, res) => {
           },
       });
   } catch (error) {
-    console.error("Update settings failed:", error);
-
-    return res.status(500).json({
-      error: "Could not update settings",
-    });
+    return settingsSaveError(res, error);
   }
 });
 
@@ -872,10 +883,7 @@ adminRouter.delete(
                 deleted: result.count,
             });
         } catch (error) {
-            console.error(
-                "Customer deletion failed:",
-                error?.message
-            );
+            log.customerDeleteFailed(error);
 
             return res.status(500).json({
                 error:
@@ -884,67 +892,6 @@ adminRouter.delete(
         }
     }
 );
-
-adminRouter.post("/dpa/accept", async (req, res) => {
-    try {
-        const shop = req.shop;
-        const adminLocale = req.body?.adminLocale;
-
-        if (!EU_LANGUAGE_CODES.includes(adminLocale)) {
-            return res.status(400).json({
-                error: "Please select a supported language.",
-            });
-        }
-
-        const updated = await prisma.shop.update({
-            where: { id: shop.id },
-            data: {
-                adminLocale,
-                dpaAcceptedAt: shop.dpaAcceptedAt || new Date(),
-            },
-        });
-
-        return res.json({
-            success: true,
-            adminLocale: updated.adminLocale,
-        });
-    } catch (error) {
-        console.error("DPA acceptance failed:", error);
-
-        return res.status(500).json({
-            error: "Could not complete setup.",
-        });
-    }
-});
-
-adminRouter.patch("/admin-locale", async (req, res) => {
-    try {
-        const adminLocale = req.body?.adminLocale;
-
-        if (!EU_LANGUAGE_CODES.includes(adminLocale)) {
-            return res.status(400).json({
-                error: "Unsupported admin language.",
-            });
-        }
-
-        const updated = await prisma.shop.update({
-            where: { id: req.shop.id },
-            data: { adminLocale },
-            select: { adminLocale: true },
-        });
-
-        return res.json({
-            success: true,
-            adminLocale: updated.adminLocale,
-        });
-    } catch (error) {
-        console.error("Updating admin language failed:", error);
-
-        return res.status(500).json({
-            error: "Could not update the app language.",
-        });
-    }
-});
 
 adminRouter.delete(
     "/requests/:id",
@@ -1002,10 +949,7 @@ adminRouter.delete(
                 success: true,
             });
         } catch (error) {
-            console.error(
-                "Delete withdrawal request failed:",
-                error?.message
-            );
+            log.requestDeleteFailed(error);
 
             return res.status(500).json({
                 error:
@@ -1118,7 +1062,7 @@ adminRouter.post("/setup/withdrawal-page", async (req, res) => {
 
     if (errors.length > 0) {
       return res.status(400).json({
-        error: errors.map((e) => e.message).join(", "),
+        error: "Shopify could not create the withdrawal page. Check the page settings and try again.",
       });
     }
 
@@ -1131,10 +1075,10 @@ adminRouter.post("/setup/withdrawal-page", async (req, res) => {
       url: `https://${shop.shopDomain}/pages/${page.handle}`,
     });
   } catch (err) {
-    console.error("Create withdrawal page failed:", err);
+    log.pageFailed(err);
 
     return res.status(500).json({
-      error: err.message || "Could not create withdrawal page",
+      error: "Could not create withdrawal page",
     });
   }
 });
@@ -1168,10 +1112,7 @@ adminRouter.get("/smtp", async (req, res) => {
           publicSmtpSettings(latestShop),
     });
   } catch (error) {
-    console.error(
-        "Load SMTP settings failed:",
-        error
-    );
+    log.smtpLoadFailed(error);
 
     return res.status(500).json({
       error:
@@ -1179,6 +1120,17 @@ adminRouter.get("/smtp", async (req, res) => {
     });
   }
 });
+
+function settingsSaveError(res, error) {
+  if (error instanceof SmtpSecurityError) {
+    return res.status(400).json({ error: smtpMessage(error.message) });
+  }
+  if (error.code === "P2025") {
+    return res.status(409).json({ error: "Settings changed. Reload and check your SMTP settings before saving." });
+  }
+  log.settingsFailed(error);
+  return res.status(500).json({ error: "Could not update settings" });
+}
 
 adminRouter.patch("/smtp", async (req, res) => {
   try {
@@ -1191,133 +1143,10 @@ adminRouter.patch("/smtp", async (req, res) => {
       });
     }
 
-    const {
-      smtpEnabled,
-      smtpHost,
-      smtpPort,
-      smtpSecure,
-      smtpUsername,
-      smtpPassword,
-      smtpFromName,
-      smtpFromEmail,
-    } = req.body;
-
-    const enabled =
-        Boolean(smtpEnabled);
-
-    const host =
-        String(smtpHost || "").trim();
-
-    const username =
-        String(smtpUsername || "").trim();
-
-    const fromName =
-        String(smtpFromName || "").trim();
-
-    const fromEmail =
-        String(smtpFromEmail || "").trim();
-
-    const password =
-        typeof smtpPassword === "string"
-            ? smtpPassword
-            : "";
-
-    const port =
-        Number.parseInt(smtpPort, 10);
-
-    if (enabled) {
-      if (!host) {
-        return res.status(400).json({
-          error: "SMTP host is required.",
-        });
-      }
-
-      if (
-          !isAllowedSmtpPort(port)
-      ) {
-        return res.status(400).json({
-          error:
-              "SMTP verification is limited to ports 465 and 587.",
-        });
-      }
-
-      if (!username) {
-        return res.status(400).json({
-          error:
-              "SMTP username is required.",
-        });
-      }
-
-      if (!fromEmail) {
-        return res.status(400).json({
-          error:
-              "From email is required.",
-        });
-      }
-
-      const hasExistingPassword =
-          Boolean(
-              shop.smtpPasswordEncrypted
-          );
-
-      if (
-          !password &&
-          !hasExistingPassword
-      ) {
-        return res.status(400).json({
-          error:
-              "SMTP password is required.",
-        });
-      }
-    }
-
-    const patch = {
-      smtpEnabled: enabled,
-
-      smtpHost:
-          host || null,
-
-      smtpPort:
-          Number.isInteger(port)
-              ? port
-              : null,
-
-      smtpSecure:
-          Boolean(smtpSecure),
-
-      smtpUsername:
-          username || null,
-
-      smtpFromName:
-          fromName || null,
-
-      smtpFromEmail:
-          fromEmail || null,
-
-      /*
-       * Any configuration change means the
-       * connection must be tested again.
-       */
-      smtpVerifiedAt: null,
-      smtpLastError: null,
-    };
-
-    /*
-     * A blank password means:
-     * keep the currently saved password.
-     */
-    if (password) {
-      patch.smtpPasswordEncrypted =
-          encryptSecret(password);
-    }
-
-    const updated =
-        await prisma.shop.update({
-          where: {
-            id: shop.id,
-          },
-          data: patch,
-        });
+    const patch = smtpSettingsPatch(shop, req.body);
+    const updated = Object.keys(patch).length
+        ? await prisma.shop.update({ where: smtpSnapshot(shop), data: patch })
+        : shop;
 
     return res.json({
       ok: true,
@@ -1325,15 +1154,7 @@ adminRouter.patch("/smtp", async (req, res) => {
           publicSmtpSettings(updated),
     });
   } catch (error) {
-    console.error(
-        "Save SMTP settings failed:",
-        error
-    );
-
-    return res.status(500).json({
-      error:
-          "Could not save SMTP settings.",
-    });
+    return settingsSaveError(res, error);
   }
 });
 
@@ -1341,6 +1162,7 @@ adminRouter.post(
     "/smtp/test",
     async (req, res) => {
       let releaseVerificationSlot = null;
+      let testedSettings = null;
 
       try {
         const shop = req.shop;
@@ -1388,32 +1210,13 @@ adminRouter.post(
           });
         }
 
-        if (!isAllowedSmtpPort(latestShop.smtpPort)) {
-          await prisma.shop.update({
-            where: {
-              id: latestShop.id,
-            },
-            data: {
-              smtpVerifiedAt: null,
-              smtpLastError:
-                  "SMTP port must be 465 or 587.",
-            },
-          });
-
-          return res.status(400).json({
-            error:
-                "SMTP verification is limited to ports 465 and 587.",
-          });
-        }
-
         releaseVerificationSlot =
             smtpVerificationLimiter.acquire(
                 latestShop.shopDomain
             );
 
-        await verifyMerchantSmtp(
-            latestShop
-        );
+        testedSettings = smtpSnapshot(latestShop);
+        await verifyMerchantSmtp(latestShop);
 
         if (isShopBlocked(latestShop.shopDomain)) {
           return res.status(403).json({
@@ -1427,19 +1230,7 @@ adminRouter.post(
          */
         const verified =
             await prisma.shop.updateMany({
-              where: {
-                id: latestShop.id,
-                uninstalledAt: null,
-                smtpEnabled: true,
-                smtpHost: latestShop.smtpHost,
-                smtpPort: latestShop.smtpPort,
-                smtpSecure: latestShop.smtpSecure,
-                smtpUsername: latestShop.smtpUsername,
-                smtpPasswordEncrypted:
-                    latestShop.smtpPasswordEncrypted,
-                smtpFromName: latestShop.smtpFromName,
-                smtpFromEmail: latestShop.smtpFromEmail,
-              },
+              where: testedSettings,
               data: {
                 smtpVerifiedAt:
                     new Date(),
@@ -1479,37 +1270,29 @@ adminRouter.post(
           );
 
           return res.status(429).json({
-            error: error.message,
+            error: smtpMessage(error.message),
           });
         }
 
-        console.error(
-            "SMTP verification failed:",
-            {
-              shop:
-              req.shop?.shopDomain,
-              message:
-              error.message,
+        log.smtpTestFailed(error);
+        const message = error instanceof SmtpSecurityError
+            ? smtpMessage(error.message)
+            : "Check the SMTP server, TLS certificate, security mode and credentials. Save and test again.";
+        if (testedSettings) {
+          try {
+            const failed = await prisma.shop.updateMany({
+              where: testedSettings,
+              data: { smtpVerifiedAt: null, smtpLastError: message },
+            });
+            if (!failed.count) {
+              return res.status(409).json({ error: "SMTP settings changed. Test the current settings again." });
             }
-        );
-
-        if (req.shop?.id) {
-          await prisma.shop.update({
-            where: {
-              id: req.shop.id,
-            },
-            data: {
-              smtpVerifiedAt: null,
-              smtpLastError:
-                  "Connection failed. Check your SMTP settings.",
-            },
-          });
+          } catch (statusError) {
+            log.smtpStatusFailed(statusError);
+            return res.status(500).json({ error: "Could not save SMTP verification status." });
+          }
         }
-
-        return res.status(400).json({
-          error:
-              "Could not connect to the SMTP server. Check the host, port, security option and credentials.",
-        });
+        return res.status(400).json({ error: message });
       } finally {
         releaseVerificationSlot?.();
       }
@@ -1552,10 +1335,7 @@ adminRouter.delete("/smtp", async (req, res) => {
           publicSmtpSettings(updated),
     });
   } catch (error) {
-    console.error(
-        "Disconnect SMTP failed:",
-        error
-    );
+    log.smtpDisconnectFailed(error);
 
     return res.status(500).json({
       error:
@@ -1608,7 +1388,6 @@ adminRouter.post(
         if (error) {
           return res.status(400).json({
             error:
-                error.message ||
                 "Could not create the sending domain.",
           });
         }
@@ -1660,10 +1439,7 @@ adminRouter.post(
               data.records || [],
         });
       } catch (error) {
-        console.error(
-            "Create Resend domain failed:",
-            error
-        );
+        log.domainCreateFailed(error);
 
         return res.status(500).json({
           error:
@@ -1704,7 +1480,6 @@ adminRouter.get(
         if (error) {
           return res.status(400).json({
             error:
-                error.message ||
                 "Could not retrieve the sending domain.",
           });
         }
@@ -1747,10 +1522,7 @@ adminRouter.get(
               data.records || [],
         });
       } catch (error) {
-        console.error(
-            "Retrieve Resend domain failed:",
-            error
-        );
+        log.domainGetFailed(error);
 
         return res.status(500).json({
           error:
@@ -1792,14 +1564,12 @@ adminRouter.post(
             },
             data: {
               resendDomainLastError:
-                  error.message ||
                   "Verification could not be started.",
             },
           });
 
           return res.status(400).json({
             error:
-                error.message ||
                 "Could not start domain verification.",
           });
         }
@@ -1834,10 +1604,7 @@ adminRouter.post(
               ),
         });
       } catch (error) {
-        console.error(
-            "Verify Resend domain failed:",
-            error
-        );
+        log.domainVerifyFailed(error);
 
         return res.status(500).json({
           error:
@@ -1902,7 +1669,7 @@ adminRouter.patch(
         ) {
           return res.status(400).json({
             error:
-                `The sender email must use @${domainName}.`,
+                "The sender email must use the verified domain.",
           });
         }
 
@@ -1934,10 +1701,7 @@ adminRouter.patch(
               ),
         });
       } catch (error) {
-        console.error(
-            "Save Resend sender failed:",
-            error
-        );
+        log.senderFailed(error);
 
         return res.status(500).json({
           error:
@@ -1969,7 +1733,6 @@ adminRouter.delete(
           if (error) {
             return res.status(400).json({
               error:
-                  error.message ||
                   "Could not remove the domain from Resend.",
             });
           }
@@ -2003,10 +1766,7 @@ adminRouter.delete(
               ),
         });
       } catch (error) {
-        console.error(
-            "Remove Resend domain failed:",
-            error
-        );
+        log.domainRemoveFailed(error);
 
         return res.status(500).json({
           error:

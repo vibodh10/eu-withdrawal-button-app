@@ -12,6 +12,7 @@
   "requiredName": "Cuir d’ainm isteach.",
   "requiredOrderNumber": "Cuir uimhir an ordaithe isteach.",
   "connectionIssue": "Fadhb cheangail. Bain triail eile as.",
+  "withdrawalUnavailable": "Níor seoladh aon iarratas. Chun aistarraingt, bain úsáid as an rogha eile sa siopa nó déan teagmháil dhíreach leis an gceannaí trí na sonraí sa deimhniú ordaithe.",
   "withdrawalNotice": "De ghnáth, ní mór iarratais ar tharraingt siar a chur isteach laistigh de {days} lá tar éis d’ordú a fháil.",
   "fallbackTerms": "Féach suíomh gréasáin an cheannaí le haghaidh na dtéarmaí agus na gcoinníollacha iomlána.",
   "terms": "Téarmaí",

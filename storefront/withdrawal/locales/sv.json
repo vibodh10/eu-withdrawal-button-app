@@ -12,6 +12,7 @@
   "requiredName": "Ange ditt namn.",
   "requiredOrderNumber": "Ange ditt ordernummer.",
   "connectionIssue": "Anslutningsproblem. Försök igen.",
+  "withdrawalUnavailable": "Ingen begäran skickades. Använd butikens andra alternativ för att ångra köpet eller kontakta säljaren direkt via uppgifterna i orderbekräftelsen.",
   "withdrawalNotice": "En begäran om att utnyttja ångerrätten ska normalt lämnas in inom {days} dagar efter att du mottagit beställningen.",
   "fallbackTerms": "Se handlarens webbplats för fullständiga villkor.",
   "terms": "Villkor",

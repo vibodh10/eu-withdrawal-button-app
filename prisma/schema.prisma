@@ -174,3 +174,10 @@ model EmailDeliveryDecision {
   @@index([shopDomain, createdAt])
   @@index([status, createdAt])
 }
+
+// Digests only. Keep the replay barrier when a Shop is erased and recreated.
+model WebhookReceipt {
+  key         String   @id
+  deliveryKey String?  @unique
+  createdAt   DateTime @default(now())
+}

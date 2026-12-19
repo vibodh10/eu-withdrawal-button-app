@@ -259,9 +259,7 @@ export async function exchangeIdTokenForOfflineToken({
 
     if (!res.ok) {
         throw new ShopifyTokenExchangeError(
-            data.error_description ||
-                data.error ||
-                "Shopify token exchange failed",
+            "Shopify token exchange failed",
             {
                 status: res.status,
                 retryInvalidSession: res.status === 400,
@@ -296,7 +294,7 @@ export async function exchangeOfflineToken({ shop, oldAccessToken }) {
 
     if (!res.ok) {
         throw new Error(
-            data.error_description || data.error || "Token exchange failed"
+            "Token exchange failed"
         );
     }
 
@@ -327,7 +325,7 @@ export async function refreshOfflineToken({ shop, refreshToken }) {
 
     if (!res.ok) {
         throw new Error(
-            data.error_description || data.error || "Token refresh failed"
+            "Token refresh failed"
         );
     }
 
@@ -426,7 +424,7 @@ export async function refreshAndSaveOfflineToken(
             database,
             shop: claimedShop,
             claimId,
-            message: error.message || "Token refresh failed.",
+            message: "Token refresh failed. Re-auth required.",
         });
 
         throw error;

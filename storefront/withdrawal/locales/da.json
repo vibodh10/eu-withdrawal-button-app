@@ -12,6 +12,7 @@
   "requiredName": "Indtast dit navn.",
   "requiredOrderNumber": "Indtast dit ordrenummer.",
   "connectionIssue": "Forbindelsesproblem. Prøv igen.",
+  "withdrawalUnavailable": "Ingen anmodning blev sendt. Brug butikkens anden mulighed for at fortryde, eller kontakt forhandleren direkte via oplysningerne i din ordrebekræftelse.",
   "withdrawalNotice": "Anmodninger om fortrydelse skal normalt indsendes inden for {days} dage efter modtagelsen af din ordre.",
   "fallbackTerms": "Se forhandlerens hjemmeside for de fulde vilkår og betingelser.",
   "terms": "Vilkår",

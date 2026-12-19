@@ -1,315 +1,186 @@
-import express from 'express';
-import { prisma } from '../lib/db.js';
-import {
-  verifyWebhookHmac
-} from '../lib/shopify.js';
-import {
-    recordDataAccess
-} from "../lib/dataAccessAudit.js";
-import { markShopUninstalled } from "../lib/managedInstallation.js";
+import { log } from "../lib/diagnostics.js";
+import express from "express";
+import { prisma } from "../lib/db.js";
+import { recordDataAccess } from "../lib/dataAccessAudit.js";
+import { hasNewerInstallation, markShopUninstalled } from "../lib/managedInstallation.js";
+import { resolveLifecycle } from "../lib/webhookLifecycle.js";
+import { receiptKey, verifyDelivery } from "../lib/webhookVerification.js";
 
-export const webhookRouter = express.Router();
-
-function parseWebhookBody(req) {
-  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
-  if (Buffer.isBuffer(req.body)) return JSON.parse(req.body.toString('utf8') || '{}');
-  if (typeof req.body === 'string') return JSON.parse(req.body || '{}');
-  if (req.rawBody) return JSON.parse(req.rawBody.toString('utf8') || '{}');
-  return {};
+async function claim(tx, key, deliveryKey = null) {
+    const result = await tx.webhookReceipt.createMany({
+        data: [{ key, deliveryKey }], skipDuplicates: true,
+    });
+    return result.count === 1;
 }
 
-function requireValidWebhook(req, res) {
-  const hmacHeader = req.headers['x-shopify-hmac-sha256'];
-  const rawBody =
-      req.rawBody ||
-      (Buffer.isBuffer(req.body)
-          ? req.body
-          : Buffer.from(JSON.stringify(req.body || {})));
-
-  if (!verifyWebhookHmac(rawBody, hmacHeader)) {
-    res.status(401).send('invalid webhook signature');
-    return false;
-  }
-
-  return true;
+async function lockedShop(tx, delivery) {
+    // Lock the signed domain and any existing owner of the unique Shopify GID.
+    // Legacy installations may not have completed their first billing sync.
+    const rows = await tx.$queryRaw`
+        SELECT "id", "shopDomain", "shopifyShopId", "authVersion", "installedAt",
+               "uninstalledAt", "lastTokenRefreshAt", "billingSyncedAt"
+        FROM "Shop"
+        WHERE "shopDomain" = ${delivery.shopDomain} OR "shopifyShopId" = ${delivery.shopifyShopId}
+        ORDER BY "id" FOR UPDATE`;
+    const shop = rows[0];
+    if (rows.length > 1 || (shop && (shop.shopDomain !== delivery.shopDomain ||
+        (shop.shopifyShopId && shop.shopifyShopId !== delivery.shopifyShopId)))) {
+        return { error: 400 };
+    }
+    return { shop };
 }
 
-function logWebhookError(route, err) {
-  console.error(`[Webhook error] ${route}:`, err);
+export async function deleteShopForGdpr({ tx, shop }) {
+    const deleted = await tx.withdrawalRequest.deleteMany({ where: { shopId: shop.id } });
+    await recordDataAccess({
+        db: tx, shopId: shop.id, action: "SHOP_DATA_REDACTED",
+        recordId: shop.id, recordCount: deleted.count, actorType: "SHOPIFY_WEBHOOK",
+        reason: "Verified Shopify shop/redact webhook",
+    });
+    await tx.shop.delete({ where: { id: shop.id } });
+    return true;
 }
 
-export async function deleteShopForGdpr({ database, shopDomain }) {
-    return database.$transaction(async (tx) => {
-        const shop = await tx.shop.findUnique({
-            where: { shopDomain },
-            select: { id: true },
-        });
-
-        if (!shop) return false;
-
-        const deleted = await tx.withdrawalRequest.deleteMany({
-            where: { shopId: shop.id },
-        });
-
-        await recordDataAccess({
-            db: tx,
-            shopId: shop.id,
-            action: "SHOP_DATA_REDACTED",
-            recordId: shop.id,
-            recordCount: deleted.count,
-            actorType: "SHOPIFY_WEBHOOK",
-            reason: "Verified Shopify shop/redact webhook",
-        });
-
-        await tx.shop.delete({ where: { id: shop.id } });
-        return true;
+async function flagRedaction(tx, shop, delivery, reason) {
+    await recordDataAccess({
+        db: tx, shopId: shop.id, actorType: "SHOPIFY_WEBHOOK",
+        action: "CUSTOMER_REDACTION_REVIEW", recordId: delivery.deliveryKey, reason,
     });
 }
 
-webhookRouter.post('/app/uninstalled', async (req, res) => {
-  try {
-    if (!requireValidWebhook(req, res)) return;
+async function customerPrivacy(tx, shop, delivery) {
+    const { customer, triggeredAt, topic } = delivery;
+    const selectors = [];
+    // Match literal email addresses, including '%' and '_' in the local part.
+    // Insensitive membership uses case folding without SQL pattern matching.
+    if (customer.email) selectors.push({ customerEmail: { in: [customer.email], mode: "insensitive" } });
+    if (customer.orderIds.length) selectors.push({ orderId: { in: customer.orderIds } });
 
-    const shopDomain = req.headers['x-shopify-shop-domain'];
-
-    if (shopDomain) {
-      await markShopUninstalled({
-        prisma,
-        shopDomain,
-      });
-    }
-
-    return res.status(200).send('ok');
-  } catch (err) {
-    logWebhookError('/app/uninstalled', err);
-    return res.status(503).send('temporary webhook failure');
-  }
-});
-
-webhookRouter.post('/gdpr', async (req, res) => {
-  try {
-    if (!requireValidWebhook(req, res)) return;
-    return res.status(200).send('ok');
-  } catch (err) {
-    logWebhookError('/gdpr', err);
-    return res.status(503).send('temporary webhook failure');
-  }
-});
-
-webhookRouter.post(
-    "/customers/redact",
-    async (req, res) => {
-        try {
-            if (!requireValidWebhook(req, res)) {
-                return;
-            }
-
-            const shopDomain =
-                req.headers["x-shopify-shop-domain"];
-
-            if (!shopDomain) {
-                return res.status(200).send("ok");
-            }
-
-            const shop =
-                await prisma.shop.findUnique({
-                    where: {
-                        shopDomain,
-                    },
-                    select: {
-                        id: true,
-                    },
-                });
-
-            if (!shop) {
-                return res.status(200).send("ok");
-            }
-
-            const body =
-                parseWebhookBody(req);
-
-            const customerEmail =
-                String(
-                    body?.customer?.email || ""
-                )
-                    .trim()
-                    .toLowerCase();
-
-            await prisma.$transaction(
-                async (tx) => {
-                    let deletedCount = 0;
-
-                    if (customerEmail) {
-                        const result =
-                            await tx.withdrawalRequest
-                                .deleteMany({
-                                    where: {
-                                        shopId: shop.id,
-                                        customerEmail,
-                                    },
-                                });
-
-                        deletedCount =
-                            result.count;
-                    }
-
-                    await recordDataAccess({
-                        db: tx,
-                        shopId: shop.id,
-                        action:
-                            "CUSTOMER_DATA_REDACTED",
-                        recordCount:
-                        deletedCount,
-                        actorType:
-                            "SHOPIFY_WEBHOOK",
-                        reason:
-                            "Verified Shopify customers/redact webhook",
-                    });
-                }
-            );
-
-            return res
-                .status(200)
-                .send("ok");
-        } catch (err) {
-            logWebhookError(
-                "/customers/redact",
-                err
-            );
-
-            return res
-                .status(503)
-                .send("temporary webhook failure");
+    const audit = {
+        db: tx, shopId: shop.id, actorType: "SHOPIFY_WEBHOOK",
+        reason: "Verified Shopify " + topic + " webhook",
+    };
+    // Never broaden a query when Shopify has omitted an email or order ID.
+    const where = {
+        shopId: shop.id,
+        createdAt: { lte: new Date(Math.min(Date.now(), triggeredAt.getTime())) },
+        OR: selectors,
+    };
+    if (topic === "customers/redact") {
+        // Before receipts, the audit only identified the shop. A redelivery
+        // of one of those bodies must not erase later withdrawals, even if
+        // the unsigned timestamp was changed. Escalate the uncertain portion.
+        const legacy = await tx.dataAccessAudit.findFirst({
+            where: {
+                shopId: shop.id, actorType: "SHOPIFY_WEBHOOK",
+                action: "CUSTOMER_DATA_REDACTED", recordId: null,
+            },
+            orderBy: { createdAt: "asc" }, select: { createdAt: true },
+        });
+        if (legacy && legacy.createdAt < where.createdAt.lte) {
+            where.createdAt.lte = legacy.createdAt;
+            await flagRedaction(tx, shop, delivery, "Earlier redaction predates delivery receipts");
         }
+        const deleted = selectors.length
+            ? await tx.withdrawalRequest.deleteMany({ where })
+            : { count: 0 };
+        await recordDataAccess({
+            ...audit, action: "CUSTOMER_DATA_REDACTED", recordCount: deleted.count,
+            recordId: delivery.key,
+        });
+        return;
     }
-);
 
-webhookRouter.post(
-    "/shop/redact",
-    async (req, res) => {
+    // The webhook is an acknowledgement channel. Leave an actionable list of
+    // local references for secure fulfilment to the verified owner, never PII
+    // in the response or a second copy of the withdrawal data.
+    const matches = selectors.length
+        ? await tx.withdrawalRequest.findMany({ where, select: { id: true } })
+        : [];
+    await recordDataAccess({
+        ...audit, action: "CUSTOMER_DATA_REQUESTED", recordId: customer.requestId,
+        recordCount: matches.length,
+    });
+    if (matches.length) {
+        await tx.dataAccessAudit.createMany({
+            data: matches.map(row => ({
+                shopId: shop.id, actorType: "SHOPIFY_WEBHOOK",
+                action: "CUSTOMER_DATA_REQUEST_MATCH", recordId: row.id,
+                reason: "Shopify data request " + customer.requestId,
+            })),
+        });
+    }
+}
+
+async function processDelivery(tx, delivery) {
+    const { shop, error } = await lockedShop(tx, delivery);
+    if (error) return error;
+
+    if (delivery.occurredAt && hasNewerInstallation(shop, delivery.occurredAt)) {
+        // A fresh delivery with an older timeline can indicate Partner API lag.
+        // Don't consume its ID until the current event is available.
+        return hasNewerInstallation(shop, delivery.triggeredAt) ? 200 : 503;
+    }
+
+    if (!await claim(tx, delivery.key, delivery.deliveryKey)) {
+        if (shop && delivery.topic === "customers/redact") {
+            const previous = await tx.webhookReceipt.findUnique({ where: { key: delivery.key } });
+            const day = new Date().toISOString().slice(0, 10);
+            if (previous && previous.deliveryKey !== delivery.deliveryKey &&
+                await claim(tx, receiptKey("review", delivery.key, day), delivery.deliveryKey)) {
+                // A new legitimate email-only erasure can be byte-identical to
+                // an old one. Coalesce unsigned ID changes into one daily review.
+                await flagRedaction(tx, shop, delivery, "Identical signed redaction with a different delivery ID");
+            }
+        }
+        return 200;
+    }
+
+    if (delivery.topic === "app/uninstalled") {
+        await markShopUninstalled({
+            prisma: tx, shopDomain: delivery.shopDomain, shopifyShopId: delivery.shopifyShopId,
+            uninstalledAt: delivery.occurredAt, observedShop: shop || null,
+        });
+    } else if (delivery.topic === "shop/redact") {
+        // A missed or reordered uninstall must not recreate the erased shop.
+        await claim(tx, delivery.uninstallKey);
+        if (shop) await deleteShopForGdpr({ tx, shop });
+    } else if (shop) {
+        await customerPrivacy(tx, shop, delivery);
+    }
+    return 200;
+}
+
+const privacyTopics = ["customers/redact", "customers/data_request", "shop/redact"];
+
+export function createWebhookHandler(route, { database = prisma, partnerQuery } = {}) {
+    return async (req, res) => {
         try {
-            if (!requireValidWebhook(req, res)) {
-                return;
-            }
+            const topic = route === "gdpr" ? req.headers["x-shopify-topic"] : route;
+            let delivery = verifyDelivery(req, topic);
+            if (delivery.error) return res.sendStatus(delivery.error);
+            if (route === "gdpr" && !privacyTopics.includes(topic)) return res.sendStatus(400);
 
-            const shopDomain =
-                req.headers["x-shopify-shop-domain"];
-
-            if (!shopDomain) {
-                return res
-                    .status(200)
-                    .send("ok");
-            }
-
-            await deleteShopForGdpr({
-                database: prisma,
-                shopDomain,
+            const duplicate = await database.webhookReceipt.findUnique({
+                where: { deliveryKey: delivery.deliveryKey }, select: { key: true },
             });
+            if (duplicate) return res.sendStatus(200);
 
-            return res
-                .status(200)
-                .send("ok");
-        } catch (err) {
-            logWebhookError(
-                "/shop/redact",
-                err
-            );
-
-            return res
-                .status(503)
-                .send("temporary webhook failure");
+            if (!delivery.customer) {
+                delivery = await resolveLifecycle(delivery, partnerQuery);
+                if (!delivery) return res.sendStatus(200);
+                if (delivery.error) return res.sendStatus(delivery.error);
+            }
+            const status = await database.$transaction(tx => processDelivery(tx, delivery));
+            return res.sendStatus(status);
+        } catch (error) {
+            log.webhookFailed(error);
+            return res.sendStatus(503);
         }
-    }
-);
+    };
+}
 
-webhookRouter.post(
-    "/customers/data_request",
-    async (req, res) => {
-        try {
-            if (!requireValidWebhook(req, res)) {
-                return;
-            }
-
-            const shopDomain =
-                req.headers["x-shopify-shop-domain"];
-
-            if (!shopDomain) {
-                return res
-                    .status(200)
-                    .json({ data: [] });
-            }
-
-            const shop =
-                await prisma.shop.findUnique({
-                    where: {
-                        shopDomain,
-                    },
-                    select: {
-                        id: true,
-                    },
-                });
-
-            if (!shop) {
-                return res
-                    .status(200)
-                    .json({ data: [] });
-            }
-
-            const body =
-                parseWebhookBody(req);
-
-            const customerEmail =
-                String(
-                    body?.customer?.email || ""
-                )
-                    .trim()
-                    .toLowerCase();
-
-            const data =
-                await prisma.$transaction(
-                    async (tx) => {
-                        let rows = [];
-
-                        if (customerEmail) {
-                            rows =
-                                await tx.withdrawalRequest
-                                    .findMany({
-                                        where: {
-                                            shopId: shop.id,
-                                            customerEmail,
-                                        },
-                                    });
-                        }
-
-                        await recordDataAccess({
-                            db: tx,
-                            shopId: shop.id,
-                            action:
-                                "CUSTOMER_DATA_REQUESTED",
-                            recordCount:
-                            rows.length,
-                            actorType:
-                                "SHOPIFY_WEBHOOK",
-                            reason:
-                                "Verified Shopify customers/data_request webhook",
-                        });
-
-                        return rows;
-                    }
-                );
-
-            return res
-                .status(200)
-                .json({ data });
-        } catch (err) {
-            logWebhookError(
-                "/customers/data_request",
-                err
-            );
-
-            return res
-                .status(503)
-                .json({ error: "temporary webhook failure" });
-        }
-    }
-);
+export const webhookRouter = express.Router();
+for (const topic of ["app/uninstalled", ...privacyTopics, "gdpr"]) {
+    webhookRouter.post("/" + topic, createWebhookHandler(topic));
+}

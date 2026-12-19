@@ -12,6 +12,7 @@
   "requiredName": "Įveskite savo vardą ir pavardę.",
   "requiredOrderNumber": "Įveskite užsakymo numerį.",
   "connectionIssue": "Ryšio problema. Bandykite dar kartą.",
+  "withdrawalUnavailable": "Prašymas neišsiųstas. Norėdami atsisakyti sutarties, pasinaudokite kitu parduotuvės siūlomu būdu arba susisiekite tiesiogiai su pardavėju užsakymo patvirtinime nurodytais kontaktais.",
   "withdrawalNotice": "Įprastas terminas sutarties atsisakymo prašymui pateikti – {days} d. nuo užsakymo gavimo.",
   "fallbackTerms": "Visas sąlygas rasite prekybininko svetainėje.",
   "terms": "Sąlygos",

@@ -26,10 +26,15 @@ function getEncryptionKey() {
     return key;
 }
 
-export function encryptSecret(value) {
-    if (!value) {
-        return null;
-    }
+// Previous three-part ciphertexts have no authenticated recipient. Their
+// original destination cannot be recovered from the mutable Shop settings.
+export function isBoundSecret(value) {
+    return typeof value === "string" &&
+        /^v2\.[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]{22}==\.[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+export function encryptSecret(value, identity) {
+    if (!value || !identity) throw new Error("SMTP password and identity required");
 
     const key = getEncryptionKey();
     const iv = crypto.randomBytes(12);
@@ -39,6 +44,7 @@ export function encryptSecret(value) {
         key,
         iv
     );
+    cipher.setAAD(Buffer.from(identity, "utf8"));
 
     const encrypted = Buffer.concat([
         cipher.update(
@@ -51,32 +57,16 @@ export function encryptSecret(value) {
     const authTag = cipher.getAuthTag();
 
     return [
+        "v2",
         iv.toString("base64"),
         authTag.toString("base64"),
         encrypted.toString("base64"),
     ].join(".");
 }
 
-export function decryptSecret(value) {
-    if (!value) {
-        return null;
-    }
-
-    const [
-        ivPart,
-        authTagPart,
-        encryptedPart,
-    ] = String(value).split(".");
-
-    if (
-        !ivPart ||
-        !authTagPart ||
-        !encryptedPart
-    ) {
-        throw new Error(
-            "Invalid encrypted SMTP credential"
-        );
-    }
+export function decryptSecret(value, identity) {
+    if (!identity || !isBoundSecret(value)) throw new Error("Invalid SMTP credential");
+    const [, ivPart, authTagPart, encryptedPart] = value.split(".");
 
     const key = getEncryptionKey();
 
@@ -84,8 +74,10 @@ export function decryptSecret(value) {
         crypto.createDecipheriv(
             ALGORITHM,
             key,
-            Buffer.from(ivPart, "base64")
+            Buffer.from(ivPart, "base64"),
+            { authTagLength: 16 }
         );
+    decipher.setAAD(Buffer.from(identity, "utf8"));
 
     decipher.setAuthTag(
         Buffer.from(

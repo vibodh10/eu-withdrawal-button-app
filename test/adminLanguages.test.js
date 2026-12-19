@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { dpaState } from '../src/lib/dpa.js';
 import { EU_LANGUAGE_CODES, EU_LANGUAGE_OPTIONS, normalizeEuLanguage } from '../shared/euLanguages.js';
 
 function flatten(resource, prefix = '') {
@@ -57,10 +58,10 @@ test('onboarding and Settings use the same language options', () => {
 function routes(database) {
     const source = fs.readFileSync(new URL('../src/routes/admin.js', import.meta.url), 'utf8');
     const start = source.indexOf('adminRouter.post("/dpa/accept"');
-    const end = source.indexOf('\nadminRouter.delete(', start);
+    const end = source.indexOf('\nadminRouter.use(', start);
     const handlers = {};
     vm.runInNewContext(source.slice(start, end), {
-        EU_LANGUAGE_CODES,
+        EU_LANGUAGE_CODES, dpaState, adminBody: [],
         prisma: database,
         console: { error() {} },
         adminRouter: {
@@ -81,13 +82,14 @@ test('onboarding and locale-save handlers accept all 24 languages and reject uns
     for (const code of EU_LANGUAGE_CODES) {
         for (const url of ['/dpa/accept', '/admin-locale']) {
             const res = response();
-            await handlers[url]({ body: { adminLocale: code }, shop: { id: 'shop-1', dpaAcceptedAt: 'existing-acceptance' } }, res);
+            const shop = { id: 'shop-1', dpaAcceptedAt: new Date() };
+            const body = { adminLocale: code, accepted: true, dpaRequiredFrom: dpaState(shop).requiredFrom };
+            await handlers[url]({ body, shop }, res);
             assert.equal(res.statusCode, 200);
             assert.equal(res.body.adminLocale, code);
             const query = updates.at(-1);
             assert.equal(query.where.id, 'shop-1');
-            assert.deepEqual(Object.keys(query.data).sort(), url === '/dpa/accept' ? ['adminLocale', 'dpaAcceptedAt'] : ['adminLocale']);
-            if (url === '/dpa/accept') assert.equal(query.data.dpaAcceptedAt, 'existing-acceptance');
+            assert.deepEqual(Object.keys(query.data), ['adminLocale'], 'neither route rewrites existing acceptance');
         }
     }
     const count = updates.length;
@@ -101,7 +103,12 @@ test('onboarding and locale-save handlers accept all 24 languages and reject uns
     assert.equal(updates.length, count);
 });
 
-test('i18next loads additional local JSON on demand and keeps existing English/German resources', async () => {
+for (const [format, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+    test(`i18next loads additional local JSON on demand and keeps existing English/German resources (${format})`,
+        () => checkLocaleLoader(newline));
+}
+
+async function checkLocaleLoader(newline) {
     const { default: i18next } = await import('i18next');
     const i18n = i18next.createInstance();
     const loaded = [];
@@ -109,10 +116,12 @@ test('i18next loads additional local JSON on demand and keeps existing English/G
         `./locales/${code}.json`, async () => { loaded.push(code); return read(code); },
     ]));
     let source = fs.readFileSync(new URL('../web/src/i18n/index.js', import.meta.url), 'utf8');
-    source = source.replace(/^import .*;\n/gm, '')
+    source = source.replace(/\r?\n/g, newline)
+        .replace(/^import .*;\r?\n/gm, '')
         .replace('import.meta.glob("./locales/*.json", { import: "default" })', 'localeModulesForTest')
         .replace(/export /g, '')
         .replace('default i18n;', '');
+    assert.doesNotMatch(source, /^import\s/m);
     vm.runInNewContext(source, {
         i18n, initReactI18next: { type: '3rdParty', init() {} },
         en: read('en'), de: read('de'), EU_LANGUAGE_CODES, normalizeEuLanguage,
@@ -139,4 +148,4 @@ test('i18next loads additional local JSON on demand and keeps existing English/G
     const before = loaded.length;
     await i18n.changeLanguage('fr');
     assert.equal(loaded.length, before, 'loaded resources are retained');
-});
+}

@@ -1,3 +1,4 @@
+import "./lib/processDiagnostics.js";
 import '@shopify/shopify-api/adapters/node';
 import 'dotenv/config';
 import fs from 'fs';
@@ -5,7 +6,7 @@ import path from 'path';
 import express from 'express';
 import helmet from 'helmet';
 import compression from 'compression';
-import morgan from 'morgan';
+import { log, requestDiagnostics, requestFailure } from "./lib/diagnostics.js";
 import cookieParser from 'cookie-parser';
 import { fileURLToPath } from 'url';
 
@@ -21,6 +22,7 @@ import {exchangeOfflineToken} from "./lib/offlineTokens.js";
 import {persistCredentialPairForObservedState} from "./lib/managedInstallation.js";
 import {isShopBlocked, normalizeShopDomain} from "./lib/blockedShops.js";
 import { proxyRouter } from "./routes/proxy.js";
+import { frameAncestors } from "./middleware/frameAncestors.js";
 
 const app = express();
 
@@ -32,11 +34,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const webDistPath = path.resolve(__dirname, '../web/dist');
 
-console.log("🚀 CORRECT SERVER FILE LOADED");
+app.use(requestDiagnostics);
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
 
+app.use(frameAncestors);
 app.use(
     helmet({
       frameguard: false,
@@ -55,11 +58,7 @@ app.use(
             "https://admin.shopify.com",
             "https://*.myshopify.com"
           ],
-          frameAncestors: [
-            "'self'",
-            "https://admin.shopify.com",
-            "https://*.myshopify.com"
-          ],
+          frameAncestors: [(_req, res) => res.locals.frameAncestors],
         },
       },
     })
@@ -75,6 +74,11 @@ app.use((req, res, next) => {
 app.use(compression());
 app.use(cookieParser());
 
+// Verify identity and DPA eligibility before parsing protected submissions.
+// The webhook parser below still captures Shopify's original bytes.
+app.use("/admin", adminRouter);
+app.use("/proxy", proxyRouter);
+
 app.use(express.json({
   limit: '2mb',
   verify: (req, _res, buf) => {
@@ -89,14 +93,12 @@ app.use(express.urlencoded({
   }
 }));
 
-app.use(morgan('dev'));
-
 app.get('/health', async (_req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
     return res.json({ ok: true });
   } catch (err) {
-    console.error("Health check failure:", err);
+    log.healthFailed(err);
     return res.status(503).json({ ok: false });
   }
 });
@@ -110,14 +112,14 @@ app.get("/auth", async (req, res) => {
         }
 
         if (isShopBlocked(shop)) {
-            console.warn("Blocked shop attempted installation:", shop);
+            log.oauthBlocked();
 
             return res.status(403).send(
                 "This store cannot install this application."
             );
         }
 
-        return shopify.auth.begin({
+        return await shopify.auth.begin({
             shop,
             callbackPath: "/auth/callback",
             isOnline: false,
@@ -125,7 +127,7 @@ app.get("/auth", async (req, res) => {
             rawResponse: res,
         });
     } catch (error) {
-        console.error("OAuth start failed:", error);
+        log.oauthStartFailed(error);
 
         return res.status(500).send(
             "Could not start app installation."
@@ -154,10 +156,7 @@ app.get("/auth/callback", async (req, res) => {
         }
 
         if (isShopBlocked(shop)) {
-            console.warn(
-                "Blocked shop attempted OAuth callback:",
-                shop
-            );
+            log.oauthBlocked();
 
             return res.status(403).send(
                 "This store cannot install this application."
@@ -170,9 +169,7 @@ app.get("/auth/callback", async (req, res) => {
             );
         }
 
-        console.log("OAuth callback validated:", {
-            shop
-        });
+        log.oauthValidated();
 
         const observedShop = await prisma.shop.findUnique({
             where: {
@@ -185,10 +182,7 @@ app.get("/auth/callback", async (req, res) => {
             oldAccessToken,
         });
 
-        console.log(
-            "Expiring offline token created for:",
-            shop
-        );
+        log.tokenExchanged();
 
         await persistCredentialPairForObservedState({
             prisma,
@@ -205,7 +199,7 @@ app.get("/auth/callback", async (req, res) => {
 
         return res.redirect(redirectUrl);
     } catch (err) {
-        console.error("Auth callback failed:", err);
+        log.oauthCallbackFailed(err);
 
         return res.status(500).send(`
       <h1>App installation failed</h1>
@@ -215,11 +209,9 @@ app.get("/auth/callback", async (req, res) => {
 });
 
 app.use('/public', publicRouter);
-app.use('/admin', adminRouter);
 app.use('/billing', billingRouter);
 app.use('/webhooks', webhookRouter);
 app.use('/cron', cronRouter);
-app.use("/proxy", proxyRouter);
 
 if (fs.existsSync(webDistPath)) {
   app.use(express.static(webDistPath));
@@ -233,6 +225,9 @@ if (fs.existsSync(webDistPath)) {
   });
 }
 
+app.use((_req, res) => res.status(404).send("Not found."));
+app.use(requestFailure);
+
 app.listen(port, () => {
-  console.log(`App listening on port ${port}`);
+  log.listening(port);
 });

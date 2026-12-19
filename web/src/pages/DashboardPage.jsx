@@ -1,3 +1,4 @@
+import { report } from "../diagnostics.js";
 import { useEffect, useState } from "react";
 import {
     Page,
@@ -13,7 +14,7 @@ import {
     Icon,
 } from "@shopify/polaris";
 import { CheckCircleIcon } from "@shopify/polaris-icons";
-import { apiGet, apiSend, syncBilling } from "../api";
+import { apiErrorMessage, apiGet, apiSend, syncBilling } from "../api";
 import { useTranslation } from "react-i18next";
 
 export default function DashboardPage({
@@ -198,7 +199,7 @@ export default function DashboardPage({
                 pageBlock,
             });
         } catch (error) {
-            console.error("Could not load setup status:", error);
+            report.setup();
         } finally {
             setSetupStatusLoading(false);
         }
@@ -243,11 +244,11 @@ export default function DashboardPage({
                     await onReload?.({ silent: true });
                 }
             } catch (error) {
-                console.error("Billing sync failed:", error);
+                report.billing();
 
                 if (!cancelled) {
                     setBillingSyncError(
-                        error.message === "Failed to sync billing state"
+                        apiErrorMessage(error) === "Failed to sync billing state"
                             ? "billingSyncFailed"
                             : "subscriptionStatusError"
                     );
@@ -286,7 +287,7 @@ export default function DashboardPage({
                 withdrawalPage: true,
             }));
         } catch (error) {
-            setSetupError(error.message);
+            setSetupError(apiErrorMessage(error) || "Could not create withdrawal page");
         } finally {
             setSetupLoading(false);
         }

@@ -1,3 +1,4 @@
+import { publicMessage } from "./diagnostics.js";
 import { getSessionToken } from "@shopify/app-bridge-utils";
 import { app } from "./appBridge.js";
 import i18next from "i18next";
@@ -64,34 +65,42 @@ async function authenticatedFetch(url, options = {}) {
   return response;
 }
 
+// Keep redirect targets out of exceptions and their enumerable properties.
+const redirects = new WeakMap();
+const messages = new WeakMap();
+
+export function apiRedirect(error) {
+  return redirects.get(error);
+}
+
+export function apiErrorMessage(error) {
+  return messages.get(error);
+}
+
 async function parseResponseError(res) {
   const text = await res.text();
-
-  let data = {};
+  let data;
   try {
     data = JSON.parse(text);
   } catch {}
 
-  const message =
-    data?.error ||
-    data?.message ||
-    text ||
-    `Request failed with status ${res.status}`;
+  // This is an authorization change, never an authentication retry or
+  // redirect. A stale tab must discard its protected view and reload /me.
+  if (res.status === 403 && data?.code === "DPA_REQUIRED") {
+    window.dispatchEvent(new Event("app:dpa-required"));
+  }
 
-    const translationKey = API_ERROR_KEYS[message];
-
-    const displayMessage = translationKey
-        ? i18next.t(`apiErrors.${translationKey}`)
-        : message;
-
-    const err = new Error(displayMessage);
-
-    err.status = res.status;
-    err.data = data;
-    err.originalMessage = message;
-    err.translationKey = translationKey || null;
-
-    return err;
+  const value = data?.error || data?.message || text;
+  const key = typeof value === "string" && Object.hasOwn(API_ERROR_KEYS, value)
+    ? API_ERROR_KEYS[value] : null;
+  const message = key ? i18next.t(`apiErrors.${key}`) : publicMessage(value);
+  const error = new Error(message || "Request failed.");
+  error.status = res.status;
+  messages.set(error, message);
+  if (res.status === 401 && typeof data?.redirectTo === "string") {
+    redirects.set(error, data.redirectTo);
+  }
+  return error;
 }
 
 export async function apiGet(url) {
@@ -102,6 +111,12 @@ export async function apiGet(url) {
   }
 
   return res.json();
+}
+
+export async function apiDownload(url) {
+  const res = await authenticatedFetch(url);
+  if (!res.ok) throw await parseResponseError(res);
+  return res.blob();
 }
 
 export async function apiSend(url, method, body) {

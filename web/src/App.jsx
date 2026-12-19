@@ -1,6 +1,8 @@
+import { report } from "./diagnostics.js";
 import { useEffect, useMemo, useState } from "react";
 import {
     AppProvider,
+    Button,
     Frame,
     Navigation,
     Page,
@@ -16,7 +18,7 @@ import {
     QuestionCircleIcon
 } from "@shopify/polaris-icons";
 
-import { apiGet } from "./api";
+import { apiErrorMessage, apiGet, apiRedirect } from "./api";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import RequestsPage from "./pages/RequestsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
@@ -134,23 +136,32 @@ export default function App() {
                 data,
             });
         } catch (err) {
-            console.error(err);
+            report.boot();
 
-            if (err.status === 401 && err.data?.redirectTo) {
-                window.open(err.data.redirectTo, "_top");
+            const redirect = apiRedirect(err);
+            if (redirect) {
+                window.open(redirect, "_top");
                 return;
             }
 
             setBoot((prev) => ({
                 ...prev,
                 loading: false,
-                error: err.message || "Could not load the app.",
+                error: apiErrorMessage(err) || "Could not load the app.",
             }));
         }
     }
 
     useEffect(() => {
+        const recover = () => {
+            setSettingsDirty(false);
+            setTab("dashboard");
+            setBoot({ loading: true, error: "", data: null });
+            void load();
+        };
+        window.addEventListener("app:dpa-required", recover);
         load();
+        return () => window.removeEventListener("app:dpa-required", recover);
     }, []);
 
     useEffect(() => {
@@ -261,6 +272,7 @@ export default function App() {
                     <Page title={title}>
                         <Card>
                             <Text tone="critical">{boot.error}</Text>
+                            <Button onClick={() => load()}>{t("common.continue")}</Button>
                         </Card>
                     </Page>
                 )}
@@ -268,7 +280,11 @@ export default function App() {
                 {!boot.loading && !boot.error && boot.data && (
                     <>
                         {!boot.data.shop?.dpaAcceptedAt ? (
-                            <DpaPage onAccepted={load} />
+                            <DpaPage
+                                key={boot.data.shop.dpaRequiredFrom ?? "initial"}
+                                requiredFrom={boot.data.shop.dpaRequiredFrom}
+                                onAccepted={load}
+                            />
                         ) : boot.data.shop?.entitlement?.kind === "PAYMENT_REQUIRED" ? (
                             tab === "help" ? (
                                 <HelpPage />

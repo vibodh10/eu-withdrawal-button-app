@@ -12,6 +12,7 @@
   "requiredName": "Wprowadź imię i nazwisko.",
   "requiredOrderNumber": "Wprowadź numer zamówienia.",
   "connectionIssue": "Problem z połączeniem. Spróbuj ponownie.",
+  "withdrawalUnavailable": "Nie wysłano zgłoszenia. Aby odstąpić od umowy, skorzystaj z innej opcji w sklepie lub skontaktuj się bezpośrednio ze sprzedawcą, korzystając z danych w potwierdzeniu zamówienia.",
   "withdrawalNotice": "Oświadczenie o odstąpieniu należy zazwyczaj złożyć w ciągu {days} dni od otrzymania zamówienia.",
   "fallbackTerms": "Pełne warunki można znaleźć na stronie internetowej sprzedawcy.",
   "terms": "Warunki",

@@ -1,3 +1,4 @@
+import { log } from "./diagnostics.js";
 import { Resend } from "resend";
 import {
     EmailDeliveryDisabledError,
@@ -43,16 +44,14 @@ export async function sendEmail({
                         );
                     if (error) {
                         throw new Error(
-                            error.message || "Email delivery failed"
+                            "Email provider rejected delivery"
                         );
                     }
                     return data;
                 },
             });
 
-        console.log("Email sent", {
-            providerId: data?.id ?? null,
-        });
+        log.emailSent();
 
         return data;
     } catch (error) {
@@ -60,7 +59,7 @@ export async function sendEmail({
             throw error;
         }
 
-        console.error("Email failed:", error);
+        log.emailFailed(error);
         throw error;
     }
 }

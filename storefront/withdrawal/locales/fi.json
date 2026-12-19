@@ -12,6 +12,7 @@
   "requiredName": "Anna nimesi.",
   "requiredOrderNumber": "Anna tilausnumerosi.",
   "connectionIssue": "Yhteysongelma. Yritä uudelleen.",
+  "withdrawalUnavailable": "Pyyntöä ei lähetetty. Peruuta tilaus kaupan tarjoamalla toisella tavalla tai ota suoraan yhteyttä myyjään tilausvahvistuksessa olevien yhteystietojen avulla.",
   "withdrawalNotice": "Peruuttamispyyntö on yleensä tehtävä {days} päivän kuluessa tilauksen vastaanottamisesta.",
   "fallbackTerms": "Täydelliset ehdot löytyvät kauppiaan verkkosivustolta.",
   "terms": "Ehdot",

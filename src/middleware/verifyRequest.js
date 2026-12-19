@@ -1,3 +1,4 @@
+import { log } from "../lib/diagnostics.js";
 import {
     getShopDomainFromSessionPayload,
     verifySessionToken,
@@ -40,7 +41,7 @@ export function createVerifyRequest({
             decoded = await verifyToken(token);
             shopDomain = getShopDomain(decoded);
         } catch (err) {
-            console.error("SESSION VERIFY FAILED:", err.message);
+            log.sessionFailed(err);
             requestFreshSessionToken(res);
             return res.status(401).send("Auth failed");
         }
@@ -60,10 +61,13 @@ export function createVerifyRequest({
 
             req.shop = shop;
             req.shopifySessionToken = decoded;
+            req.recoverRejectedShopToken = rejectedShop => ensureInstallation({
+                prisma: database, shopDomain, idToken: token, rejectedShop,
+            });
 
             return next();
         } catch (err) {
-            console.error("SHOPIFY INSTALL AUTH FAILED:", err.message);
+            log.installFailed(err);
 
             if (
                 err instanceof ShopifyTokenExchangeError &&

@@ -12,6 +12,7 @@
   "requiredName": "Ievadiet savu vārdu.",
   "requiredOrderNumber": "Ievadiet pasūtījuma numuru.",
   "connectionIssue": "Savienojuma problēma. Mēģiniet vēlreiz.",
+  "withdrawalUnavailable": "Pieprasījums netika nosūtīts. Lai atteiktos no līguma, izmantojiet veikala otru iespēju vai sazinieties tieši ar tirgotāju, izmantojot pasūtījuma apstiprinājumā norādīto kontaktinformāciju.",
   "withdrawalNotice": "Atteikuma pieprasījums parasti jāiesniedz {days} dienu laikā pēc pasūtījuma saņemšanas.",
   "fallbackTerms": "Pilnus noteikumus un nosacījumus skatiet tirgotāja tīmekļa vietnē.",
   "terms": "Noteikumi",

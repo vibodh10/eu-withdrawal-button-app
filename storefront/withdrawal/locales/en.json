@@ -12,6 +12,7 @@
   "requiredName": "Please enter your name.",
   "requiredOrderNumber": "Please enter your order number.",
   "connectionIssue": "Connection issue. Please try again.",
+  "withdrawalUnavailable": "No request was submitted. To withdraw, use the store’s other withdrawal option or contact the merchant directly using the details in your order confirmation.",
   "withdrawalNotice": "Withdrawal requests must typically be submitted within {days} days of receiving your order.",
   "fallbackTerms": "Please refer to the merchant’s website for the full terms and conditions.",
   "terms": "Terms",

@@ -12,6 +12,7 @@
   "requiredName": "Bitte geben Sie Ihren Namen ein.",
   "requiredOrderNumber": "Bitte geben Sie Ihre Bestellnummer ein.",
   "connectionIssue": "Verbindungsproblem. Bitte versuchen Sie es erneut.",
+  "withdrawalUnavailable": "Es wurde keine Anfrage übermittelt. Nutzen Sie für den Widerruf die andere Widerrufsmöglichkeit des Shops oder kontaktieren Sie den Händler direkt über die Angaben in Ihrer Bestellbestätigung.",
   "withdrawalNotice": "Ein Widerruf muss in der Regel innerhalb von {days} Tagen nach Erhalt Ihrer Bestellung eingereicht werden.",
   "fallbackTerms": "Die vollständigen Bedingungen finden Sie auf der Website des Händlers.",
   "terms": "Bedingungen",
